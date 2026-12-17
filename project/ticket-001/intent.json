@@ -28,8 +28,119 @@
   "forbiddenPaths": [
     "project/ticket-*/user-*.md"
   ],
-  "stacks": [],
+  "stacks": ["python", "node", "rust"],
   "dependsOn": [],
   "conflictsWith": [],
-  "integrationTicket": null
+  "integrationTicket": null,
+  "placement": {
+    "home": "semcod",
+    "runtimeOwner": "semcod",
+    "shape": "both",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/dsl",
+      "wellmanifest/policy-dsl",
+      "wellmanifest/docs",
+      "wellmanifest/planfile",
+      "wellmanifest/wellman"
+    ]
+  },
+  "delivery": {
+    "acceptedBaseSha": "0556de0349d88dac7ed2d10903e9530ae54cfee9",
+    "targetBranch": "main",
+    "outcome": "Catch malformed standards and recurring adoption errors locally and in CI and publish reviewable diagnostics for Planfile and coding agents.",
+    "nonGoals": [
+      "No automatic fixes, policy waivers, execution grants or external issue creation.",
+      "No claim of fleet adoption, registry release or protected approval."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 115,
+    "budgets": {
+      "maxAffectedComponents": 4,
+      "maxImplementationFiles": 15,
+      "maxPublicInterfaceChanges": 3,
+      "maxRuntimeDependencies": 3
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "One deterministic Python engine, hash-bound reference grammar and schemas, offline evaluation, thin ecosystem adapters and opt-in local Planfile admission.",
+      "components": [
+        {
+          "name": "validator",
+          "paths": [
+            "src/welllint/**",
+            "pyproject.toml",
+            "tests/test_welllint.py"
+          ]
+        },
+        {
+          "name": "delivery",
+          "paths": [
+            ".github/workflows/welllint.yml",
+            "goal.yaml"
+          ]
+        },
+        {
+          "name": "adapters",
+          "paths": [
+            "bin/welllint.cjs",
+            "package.json",
+            "Cargo.toml",
+            "src/main.rs"
+          ]
+        },
+        {
+          "name": "guide",
+          "paths": [
+            ".governance/docs.json",
+            "docs/README.md",
+            "docs/information/welllint.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Welllint command and JSON report",
+        "Wellmanifest Policy DSL checks",
+        "Planfile proposal and watch events"
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the integration through protected review. Disable the optional sensor and preserve existing Planfile records."
+    },
+    "runtimeDependencies": [
+      "jsonschema",
+      "wellman",
+      "planfile"
+    ],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q tests/test_welllint.py"
+        ],
+        "evidence": "Validate normative rules, referenced DSL artifacts and adoption drift with positive and negative inputs."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python -m pytest -q tests/test_welllint.py"
+        ],
+        "evidence": "Produce deterministic diagnostics, changes and deduplicated Planfile proposals without authorizing execution."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "python -m pytest -q tests/test_welllint.py",
+          "./project/governance-check.sh",
+          "wellman check --json"
+        ],
+        "evidence": "Exercise Python, Node and Rust entry points, continuous integration and the indexed operator guide."
+      }
+    ]
+  }
 }

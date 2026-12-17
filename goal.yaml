@@ -1,0 +1,17 @@
+version: '1.0'
+project:
+  name: welllint
+  type: [python, node, rust]
+  description: Check Wellmanifest standards and repository conformance
+versioning:
+  strategy: semver
+  files:
+    - VERSION
+    - pyproject.toml:version
+    - package.json
+    - Cargo.toml
+publishing:
+  enabled: false
+strategies:
+  python:
+    publish_enabled: false

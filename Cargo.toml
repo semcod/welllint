@@ -1,0 +1,12 @@
+[package]
+name = "welllint"
+version = "0.1.0"
+edition = "2021"
+description = "Rust adapter for the installed Welllint Python engine"
+repository = "https://github.com/semcod/welllint"
+readme = "docs/information/welllint.md"
+include = ["src/main.rs", "docs/information/welllint.md"]
+
+[[bin]]
+name = "welllint-rs"
+path = "src/main.rs"

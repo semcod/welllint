@@ -1,0 +1,214 @@
+---
+{
+  "schema": "wellmanifest.docs/document/v1",
+  "id": "welllint",
+  "kind": "information",
+  "version": 1,
+  "title": "Checking a standard and its adopters with Welllint",
+  "status": "draft",
+  "owner": "semcod/welllint",
+  "scope": "repository",
+  "created": "2026-12-17",
+  "updated": "2026-12-17",
+  "review_after": "2027-03-17",
+  "source_revision": "0556de0349d88dac7ed2d10903e9530ae54cfee9",
+  "affected_repositories": ["semcod/welllint"],
+  "evidence": [
+    "repo://semcod/welllint/tests/test_welllint.py",
+    "repo://semcod/welllint/.github/workflows/welllint.yml",
+    "https://github.com/wellmanifest/policy-dsl/blob/b0420981931d3260125bf1433136e21364b43997/tests/policy_dsl_check.py",
+    "https://github.com/wellmanifest/dsl/blob/98e2be012194840a458ecaa46c2bd6e9b5f9e006/schemas/dsl-manifest.schema.json",
+    "https://github.com/wellmanifest/registry/blob/4bc02d85ac16d402dbf9b43f87bd5cf9e7628ea0/src/wellmanifest_registry/parser.py",
+    "https://github.com/semcod/planfile/blob/1699fea6f771d46e8fef1b453c45a846c862a80d/planfile/contracts.py"
+  ]
+}
+---
+
+# Checking a standard and its adopters with Welllint
+
+<!-- docs:section purpose -->
+## Purpose
+
+Run the same checks from a terminal, an editor, a coding agent and CI. A failing
+check reports a stable finding ID, the affected path, the rule or artifact when
+available, and a short repair instruction. Welllint reads project inputs as data.
+It never executes a test or action named in a policy.
+
+<!-- docs:section scope -->
+## Scope
+
+| Command | Question |
+|---|---|
+| `welllint check` | Is there a well-formed, testable Welllint standard? |
+| `welllint check --mode contracts` | Do the discovered Policy DSL, registry and manifest inputs pass the supported structural checks? |
+| `welllint check --mode project --repo org/name` | Does this checkout have internally consistent governance, release and contract inputs? |
+| `welllint check --mode all --repo org/name` | Do the standards in this checkout also accept the observed project facts? |
+
+The standard profile below uses the Policy DSL v1 grammar. Welllint also checks
+v1.1 syntax, the corresponding IR schemas, Registry compilation and DSL manifest
+artifact digests. A contract-only check does not imply adoption of this profile.
+
+<!-- docs:section evidence -->
+## Evidence
+
+[Regression and integration tests](../../tests/test_welllint.py) exercise the
+[CI entry point](../../.github/workflows/welllint.yml) and the project
+[adoption lock](../../.governance/manifest.lock.json). The preparation step
+verifies the SHA-256 of every parser and schema before use. Their revisions are
+listed in the metadata and the hashes in [the loader](../../src/welllint/contracts.py).
+The Docs binding is the published policy understood by both supported Wellman
+versions in the pilot. Use the same release of Wellman in both environments
+when comparing findings.
+
+<!-- docs:section content -->
+## Content
+
+### Install and verify
+
+Use Python 3.11 or newer in a checkout-local environment. Run from an approved
+checkout of this project. The following example includes local Planfile intake.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install '.[test,planfile]'
+export WELLLINT_RUNTIME="$PWD/.subactor/cache/welllint"
+welllint prepare --download
+welllint check --mode all --repo semcod/welllint --json
+python -m pytest -q
+```
+
+An offline installation can replace the download with
+`welllint prepare --sources /path/to/wellmanifest`. It reads pinned Git
+objects in `policy-dsl`, `registry` and `dsl` without checking them out.
+No download happens during a check. Set `WELLLINT_RUNTIME` to the verified
+directory, or pass `--runtime`. Use an independently managed read-only copy
+in a protected job.
+
+### Normative example
+
+A standard is one complete `.policy` file or an embedded `dsl` block in
+Markdown. This document checks itself. A rule must accept and reject at
+least one applicable combination of inputs. An unsatisfiable set of rules
+fails the whole document.
+
+```dsl
+DOCUMENT WELLLINT_ADOPTION
+VERSION 1
+MODE STRICT
+PURPOSE "Verify repository adoption and synchronized release metadata"
+POLICY "semcod.welllint/standard/v1"
+OWNER = "semcod/welllint"
+INPUTS IN ["GOVERNED", "VERSIONS_MATCH", "REQUIREMENTS_MET", "CI_DECLARED", "WELLMAN_DEPENDENCY"]
+
+RULE WL-GOV-001 TYPE REQUIRED
+WHEN TRUE
+ASSERT GOVERNED
+DO VALIDATE "tests/test_welllint.py"
+
+RULE WL-VERSION-001 TYPE REQUIRED
+WHEN TRUE
+ASSERT VERSIONS_MATCH
+DO VALIDATE "tests/test_welllint.py"
+
+RULE WL-ARTIFACT-001 TYPE REQUIRED
+WHEN TRUE
+ASSERT REQUIREMENTS_MET
+DO VALIDATE "tests/test_welllint.py"
+
+RULE WL-CI-001 TYPE REQUIRED
+WHEN TRUE
+ASSERT CI_DECLARED
+DO VALIDATE "tests/test_welllint.py"
+
+RULE WL-DEPENDENCY-001 TYPE REQUIRED
+WHEN TRUE
+ASSERT WELLMAN_DEPENDENCY
+DO VALIDATE "tests/test_welllint.py"
+```
+
+Declare a nonempty purpose, a repository owner and 1–10 distinct uppercase
+boolean input names. Use 1–64 unique REQUIRED rules with WHEN, ASSERT and
+one unconditional DO VALIDATE naming a nonempty file under `tests/` or `test/`.
+Use TRUE, FALSE, NOT, AND, OR, = and !=. The engine enumerates at most 1,024
+assignments using bit sets. It rejects missing tests, unused inputs, duplicate
+rejection sets, unreachable rules and contradictions within a document. Each
+document has its own scope. Increment VERSION when changing the document.
+No environment lookup, shell expansion or transition is part of this profile.
+
+Project checks derive the five inputs above and `DSL_VALID`. Supply custom
+observations as a JSON object of booleans with `--facts facts.json`. Missing
+observations fail evaluation. Derived facts cannot be overridden. A consumer
+can load the owner's reviewed profile separately.
+
+```sh
+welllint check --mode project --root ./consumer --repo org/consumer \
+  --standard-root ./trusted-standards --json
+```
+
+Use `--ref` with a full commit SHA to inspect a Git tree without changing the
+checkout. Use `--base` for removed contracts, standard version checks and
+lock changes. A reviewed lock migration needs an independently supplied
+`--trusted-lock` SHA-256. Do not compute that value from the candidate in CI.
+
+### Local sensor and tickets
+
+Run the sensor in the foreground. The example uses an ignored, private store
+and an append-only URI Bus stream, with no external synchronization.
+
+```sh
+welllint watch --mode all --repo semcod/welllint --interval 2 \
+  --events .subactor/recovery/welllint/events.jsonl \
+  --proposals .subactor/recovery/welllint/current.json \
+  --planfile .subactor/recovery/welllint/inbox
+```
+
+Use `--cycles 1` for a single observation. Without `--planfile` the sensor
+does not create tickets. The array on disk contains the latest
+`planfile.ticket-proposal.v1` objects. An empty array indicates no current
+findings. Intake uses Planfile's `admit` with `ready=False`. It returns
+a receipt for each new or reused ticket, tagged `needs-human`. The key binds
+repository, code, relative path and subject. Repeated evidence can change
+without generating a new ticket. If intake fails, preserve the array,
+restore the store and rerun. Use a local store with external integrations
+disabled. Do not pass an untrusted repository's own store.
+
+The same command works from Codex, Claude Code and agy. Configure a post-edit
+command in the host or call `welllint check --mode all --repo org/name --json`
+before returning a task. Treat exit 0 as a successful requested check, 1 as
+a reported violation and 2 as an input, runtime or delivery failure. Watch
+prints JSON Lines on changes. Events carry a finding ID, code and report
+digest. An `absent` event is an observation to verify before closing work.
+
+Node and Rust use `welllint-node` and `welllint-rs` respectively. From
+the source checkout run `node bin/welllint.cjs --version` or install the
+Rust adapter with `cargo install --path .`. Set `WELLLINT_PYTHON` to the
+absolute path of the Python interpreter where Welllint is installed. Both
+adapters pass arguments directly without a shell and preserve standard streams.
+
+<!-- docs:section limitations -->
+## Limitations
+
+The project profile assumes native new-project governance and a shared
+release version for root package manifests. Unverified requirements block this
+strict profile. A pin proves byte identity against a declared digest. A test
+reference proves file presence. A required workflow declaration proves static
+configuration. Protected CI must independently provide the trusted base,
+runtime and actual execution results, including the native governance gate
+and `wellman check`. The checker cannot grant approval or prove a test ran.
+
+Discovery excludes dependency and operational directories, fixtures, known
+invalid examples, ticket carriers and managed documentation. Registry examples
+are compiled without requiring projections. Sidecar hashes do not independently
+reproduce the domain generator. A large input over 8 MiB or a tree over
+100,000 files cannot be fully evaluated. Use a separate trusted checkout on a
+stable filesystem for CI. No background service, credentials, external
+publishing or automatic ticket closure is configured by the examples.
+
+<!-- docs:section next_actions -->
+## Next actions
+
+Before making a control mandatory, inject a known failure on an isolated
+branch, verify that the protected job detects it, then confirm that a repair
+on a new head clears the same finding. Protect the verifier outside the
+candidate's control and record independent approval separately.
