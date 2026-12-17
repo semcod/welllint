@@ -3,7 +3,7 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "welllint",
   "kind": "information",
-  "version": 1,
+  "version": 2,
   "title": "Checking a standard and its adopters with Welllint",
   "status": "draft",
   "owner": "semcod/welllint",
@@ -11,11 +11,14 @@
   "created": "2026-12-17",
   "updated": "2026-12-17",
   "review_after": "2027-03-17",
-  "source_revision": "0556de0349d88dac7ed2d10903e9530ae54cfee9",
+  "source_revision": "87642b11df1aee8f7081eb7debf3c9d3fc930c8b",
   "affected_repositories": ["semcod/welllint"],
   "evidence": [
     "repo://semcod/welllint/tests/test_welllint.py",
     "repo://semcod/welllint/.github/workflows/welllint.yml",
+    "repo://semcod/welllint/.governance/generate_required_checks.py",
+    "https://github.com/wellmanifest/wellman/tree/d540629311dbe67508b023f90d3289dc8e81edb1",
+    "https://github.com/semcod/wellpulse/blob/ea91433db8e5560b422d928df1de505cf6f3d8a9/docs/information/wellpulse.md",
     "https://github.com/wellmanifest/policy-dsl/blob/b0420981931d3260125bf1433136e21364b43997/tests/policy_dsl_check.py",
     "https://github.com/wellmanifest/dsl/blob/98e2be012194840a458ecaa46c2bd6e9b5f9e006/schemas/dsl-manifest.schema.json",
     "https://github.com/wellmanifest/registry/blob/4bc02d85ac16d402dbf9b43f87bd5cf9e7628ea0/src/wellmanifest_registry/parser.py",
@@ -94,7 +97,7 @@ fails the whole document.
 
 ```dsl
 DOCUMENT WELLLINT_ADOPTION
-VERSION 1
+VERSION 2
 MODE STRICT
 PURPOSE "Verify repository adoption and synchronized release metadata"
 POLICY "semcod.welllint/standard/v1"
@@ -151,6 +154,71 @@ checkout. Use `--base` for removed contracts, standard version checks and
 lock changes. A reviewed lock migration needs an independently supplied
 `--trusted-lock` SHA-256. Do not compute that value from the candidate in CI.
 
+### Add the read-only check to CI
+
+The [reusable workflow](../../.github/workflows/welllint.yml) inspects the
+calling repository on pull requests, merge queue entries and pushes.
+It builds the verifier in runner storage from two pinned source archives,
+ten hashed wheels and five verified reference files. Only direct events in
+the Welllint repository run its own package, adapter and test steps.
+
+Review a published workflow commit. Substitute its full 40-character SHA
+in the following caller, following [GitHub's reusable workflow syntax](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
+Choose the mode with the owner of the required check. The default `project`
+covers governance and package drift. Use `standard` for the normative
+profile, `contracts` for supported structural checks or `all` for a project
+whose policy can be evaluated from built-in facts. Keep checks that need
+custom observations in the producer's trusted job.
+
+```yaml
+name: Standards
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  policy:
+    name: Policy
+    uses: semcod/welllint/.github/workflows/welllint.yml@<reviewed-commit-sha>
+    with:
+      mode: project
+```
+
+For native `new-project` adopters, check in the exact reviewed workflow bytes
+as `.github/reusable-workflows/welllint.yml`. Add an entry to the existing
+`.github/reusable-workflows.lock.json`, preserving other entries.
+Calculate `sourceSha256` over the copied file including the final newline.
+
+```json
+{
+  "schema": "new-project.reusable-workflows/v1",
+  "workflows": [{
+    "uses": "semcod/welllint/.github/workflows/welllint.yml@<reviewed-commit-sha>",
+    "sourceFile": ".github/reusable-workflows/welllint.yml",
+    "sourceSha256": "<64-lowercase-hex-digits>"
+  }]
+}
+```
+
+The [native resolver](../../.governance/generate_required_checks.py) must
+derive `Policy / Contracts and adapters`. Keep the existing required jobs.
+Confirm the new name and the exact tested Git object on a real pull request
+before the owner registers the check. Protect the caller, mode and lock with
+independent review. Maintain the native governance and full Wellman checks.
+
+The immutable check rejects a missing, zero, equal or unrelated base.
+A first push without a previous commit needs a governed seed baseline.
+It accepts no commands, tokens, custom facts or lock digests as inputs.
+Its outputs are `checked_revision`, `errors` and `report_sha256`.
+It prints up to 20 finding codes and stable identifiers. To locate one,
+rerun the same mode and revision locally with `--base`, `--ref`, `--repo`
+and `--json`. The digest covers the canonical JSON before its final newline.
+A reproducer needs the same pinned runtime. Check the code, path and subject
+if a different tool version changes the report.
+
 ### Local sensor and tickets
 
 Run the sensor in the foreground. The example uses an ignored, private store
@@ -172,6 +240,28 @@ repository, code, relative path and subject. Repeated evidence can change
 without generating a new ticket. If intake fails, preserve the array,
 restore the store and rerun. Use a local store with external integrations
 disabled. Do not pass an untrusted repository's own store.
+
+For a review history, let [Wellpulse](https://github.com/semcod/wellpulse/blob/ea91433db8e5560b422d928df1de505cf6f3d8a9/docs/information/wellpulse.md)
+own the private Planfile intake. Run the following in two foreground terminals
+from the governed checkout with a private, ignored incident directory. Use
+one intake owner per stream to avoid duplicate tickets.
+
+```sh
+umask 077
+mkdir -p .subactor/recovery/diagnostics
+touch .subactor/recovery/diagnostics/events.jsonl
+welllint watch --mode project --repo org/name \
+  --events .subactor/recovery/diagnostics/events.jsonl
+```
+
+```sh
+wellpulse --store .subactor/recovery/diagnostics/cases watch \
+  --source .subactor/recovery/diagnostics/events.jsonl --tickets
+```
+
+Run `wellpulse --store .subactor/recovery/diagnostics/cases verify --links`
+after a ticket changes. Import the reviewed correction with separate proof.
+An absent finding alone never justifies closing or relabeling a case.
 
 The same command works from Codex, Claude Code and agy. Configure a post-edit
 command in the host or call `welllint check --mode all --repo org/name --json`

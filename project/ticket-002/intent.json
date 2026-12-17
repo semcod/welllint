@@ -1,0 +1,117 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-002",
+  "summary": "Provide a pinned read-only Welllint gate for adopter repositories",
+  "workstream": "integration",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-002/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".github/workflows/welllint.yml",
+    "docs/information/welllint.md",
+    "tests/test_welllint.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "placement": {
+    "home": "semcod",
+    "runtimeOwner": "semcod",
+    "shape": "both",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/dsl",
+      "wellmanifest/policy-dsl",
+      "wellmanifest/docs",
+      "wellmanifest/planfile",
+      "wellmanifest/wellman"
+    ]
+  },
+  "delivery": {
+    "acceptedBaseSha": "87642b11df1aee8f7081eb7debf3c9d3fc930c8b",
+    "targetBranch": "main",
+    "outcome": "Let adopters call a common read-only Welllint workflow regardless of the IDE, LLM or harness.",
+    "nonGoals": [
+      "No fleet edits, release, write tokens, automatic ticket publication or protected review authority.",
+      "No replacement of native Wellman, governance or independent validation."
+    ],
+    "complexity": "M",
+    "estimatedMinutes": 45,
+    "budgets": {
+      "maxAffectedComponents": 3,
+      "maxImplementationFiles": 3,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Use the existing verification workflow with one literal check name, immutable tool sources and isolated static checks. Keep adapter and source execution specific to this repository.",
+      "components": [
+        {
+          "name": "workflow",
+          "paths": [
+            ".github/workflows/welllint.yml"
+          ]
+        },
+        {
+          "name": "usage",
+          "paths": [
+            "docs/information/welllint.md"
+          ]
+        },
+        {
+          "name": "tests",
+          "paths": [
+            "tests/test_welllint.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Reusable Welllint workflow"
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the workflow and guide in a protected PR. Adopters retain their previous reviewed pins."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q tests/test_welllint.py"
+        ],
+        "evidence": "Run a reusable check from independently pinned inputs against the bound Git base and revision, with read-only permissions."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python -m pytest -q tests/test_welllint.py"
+        ],
+        "evidence": "Reject invalid selectors, wrong base, source drift and malformed contracts without running adopter code or exporting raw observations."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "python -m pytest -q tests/test_welllint.py",
+          "./project/governance-check.sh",
+          "wellman check --json"
+        ],
+        "evidence": "Document native required-check binding and local Planfile handoff. Verify positive, negative and recovered outcomes."
+      }
+    ]
+  }
+}
