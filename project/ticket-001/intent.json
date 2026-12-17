@@ -1,0 +1,35 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-001",
+  "summary": "Validate Wellmanifest standards and emit Planfile proposals",
+  "workstream": "integration",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-001/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".github/workflows/welllint.yml",
+    ".governance/docs.json",
+    "Cargo.toml",
+    "bin/welllint.cjs",
+    "docs/README.md",
+    "docs/information/welllint.md",
+    "goal.yaml",
+    "package.json",
+    "pyproject.toml",
+    "src/main.rs",
+    "src/welllint/**",
+    "tests/test_welllint.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null
+}
