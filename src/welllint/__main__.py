@@ -1,0 +1,282 @@
+"""CLI, local sensor, URI Bus records and review-only Planfile intake."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+from . import MAX_BYTES, VERSION, Invalid, decode, digest, encode, valid_path
+from .contracts import RUNTIME_ID, Runtime, Unavailable, prepare
+from .project import check
+
+
+def proposals(report):
+    """Fingerprint is stable across changes to line numbers, timestamps and evidence."""
+    items = {}
+    evidence = digest(encode(report))
+    for f in report["findings"]:
+        if f["level"] != "error":
+            continue
+        key = "welllint:" + f["id"]
+        items[key] = {
+            "schema": "planfile.ticket-proposal.v1",
+            "proposal_id": key,
+            "dedupe_key": key,
+            "name": f"[{f['code']}] {report['repository']} · {f['id'][:12]}",
+            "description": f["message"],
+            "priority": "high",
+            "source": {
+                "tool": "welllint",
+                "tool_version": VERSION,
+                "finding_id": f["id"],
+                "artifact_digest": "sha256:" + evidence,
+            },
+            "labels": ["welllint", "needs-human"],
+            "files": [f["path"]] if valid_path(f["path"]) else [],
+            "acceptance_criteria": ["Reproduce the finding and verify the fix on a new revision."],
+            "evidence_refs": ["artifact:sha256:" + evidence, "welllint:finding/" + f["id"]],
+        }
+    return list(items.values())
+
+
+def admit(store, bundle):
+    if not bundle:
+        return []
+    try:
+        from planfile import Planfile
+        from planfile.proposals import admit as accept
+
+        db = Planfile(str(store))
+        receipts = []
+        for i in range(0, len(bundle), 500):
+            batch = bundle[i : i + 500]
+            result = accept(db, batch, limit=len(batch), ready=False)
+            if not result["review_required"] or len(result["receipts"]) != len(batch):
+                raise Unavailable("incomplete intake")
+            receipts.extend(result["receipts"])
+        return receipts
+    except Exception as e:
+        raise Unavailable(
+            "Planfile intake failed. Keep the bundle and retry with welllint[planfile]."
+        ) from e
+
+
+def write_json(path: Path, payload):
+    if path.is_symlink() or path.exists() and not path.is_file():
+        raise Invalid("unsafe output")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stage:
+        stage.write(encode(payload) + b"\n")
+    os.replace(stage.name, path)
+
+
+def emit(path, report, previous, run):
+    """Append URI Bus records only for changes. A broken scan is never a resolution."""
+    now = dt.datetime.now(dt.UTC)
+    active = {f["id"]: f for f in report["findings"] if f["level"] == "error"}
+    if any(
+        f["code"].startswith(
+            (
+                "DSL-INVALID",
+                "DSL-SCHEMA",
+                "DSL-IR",
+                "DSL-NONE",
+                "POLICY-",
+                "REG-INVALID",
+                "GOV-INVALID",
+                "STD-NONE",
+            )
+        )
+        for f in active.values()
+    ):
+        active = {**previous, **active}
+    if path:
+        records = []
+        for key in sorted(active.keys() ^ previous.keys()):
+            finding = active.get(key) or previous[key]
+            event = "detected" if key in active else "absent"
+            records.append(
+                encode(
+                    {
+                        "schema": "uritime.uribus.record/v1",
+                        "event_id": "evt-" + uuid.uuid4().hex,
+                        "kind": "log",
+                        "stage": "completed",
+                        "source": "welllint",
+                        "status": "failed" if key in active else "succeeded",
+                        "run_id": run,
+                        "urt": {
+                            "at": now.isoformat().replace("+00:00", "Z"),
+                            "at_us": int(now.timestamp() * 1_000_000),
+                        },
+                        "repository": report["repository"],
+                        "uri": {"raw": "proc://welllint/" + event},
+                        "summary": finding["code"],
+                        "metadata": {
+                            "finding_id": key,
+                            "code": finding["code"],
+                            "state": event,
+                            "artifact_digest": "sha256:" + digest(encode(report)),
+                        },
+                    }
+                )
+            )
+        if records:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_symlink() or path.exists() and not path.is_file():
+                raise Invalid("unsafe event stream")
+            with path.open("ab") as stream:
+                stream.write(b"\n".join(records) + b"\n")
+    return active
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="welllint")
+    cli.add_argument("--version", action="version", version=VERSION)
+    actions = cli.add_subparsers(dest="action", required=True)
+    runtime = Path(os.environ.get("WELLLINT_RUNTIME", ".subactor/cache/welllint"))
+    install = actions.add_parser("prepare", help="Install and verify the immutable checkers.")
+    install.add_argument("--runtime", type=Path, default=runtime)
+    src = install.add_mutually_exclusive_group(required=True)
+    src.add_argument(
+        "--sources", type=Path, help="Local Wellmanifest directory of Git repositories"
+    )
+    src.add_argument("--download", action="store_true", help="Fetch hash-pinned upstream files")
+    for action in ("check", "watch"):
+        cmd = actions.add_parser(action)
+        cmd.add_argument("--runtime", type=Path, default=runtime)
+        cmd.add_argument("--root", type=Path, default=Path("."))
+        cmd.add_argument("--repo", help="Expected owner/repository. Required for sensor outputs.")
+        cmd.add_argument(
+            "--mode", choices=["standard", "contracts", "project", "all"], default="standard"
+        )
+        cmd.add_argument("--base", help="Full base commit, including checks for deleted contracts")
+        cmd.add_argument(
+            "--standard-root", type=Path, help="Apply a separate trusted standard to a project"
+        )
+        cmd.add_argument("--trusted-lock", help="Approved SHA-256 of the entire governance lock")
+        cmd.add_argument("--facts", type=Path, help="JSON object of custom boolean inputs")
+        cmd.add_argument("--proposals", type=Path, help="Atomic latest Planfile proposal array")
+        cmd.add_argument("--planfile", type=Path, help="Opt in to a local Planfile store")
+        cmd.add_argument("--events", type=Path, help="Append URI Bus change records to JSONL")
+        cmd.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics")
+        if action == "watch":
+            cmd.add_argument("--interval", type=float, default=2)
+            cmd.add_argument("--cycles", type=int, help="Stop after this many observations")
+        else:
+            cmd.add_argument(
+                "--ref", help="Read an immutable commit instead of the working directory"
+            )
+    return cli
+
+
+def display(out, as_json):
+    if as_json:
+        print(encode(out).decode(), flush=True)
+        return
+    for issue in out["findings"]:
+        location = json.dumps(issue["path"], ensure_ascii=True)
+        print(f"{issue['code']} {location}:{issue['line'] or 1} {issue['message']}")
+    print(f"{out['errors']} error(s), {out['coverage']['rules']} rule(s).", flush=True)
+
+
+def execute(args):
+    if args.action == "prepare":
+        prepare(args.runtime, args.sources)
+        print("Verified Welllint runtime " + RUNTIME_ID)
+        return 0
+    if (args.planfile or args.proposals or args.events) and not args.repo:
+        raise Unavailable("use --repo owner/name for stable ticket and event identities")
+    if args.trusted_lock and not re.fullmatch(r"[a-f0-9]{64}", args.trusted_lock):
+        raise Invalid("invalid trusted lock")
+    if args.events and args.proposals and args.proposals.resolve() == args.events.resolve():
+        raise Invalid("distinct outputs required")
+    if args.action == "watch" and (
+        not math.isfinite(args.interval)
+        or args.interval < 0.1
+        or args.cycles is not None
+        and args.cycles < 1
+    ):
+        raise Unavailable("use a positive cycle count and an interval >= 0.1 seconds")
+    runtime = Runtime(args.runtime)
+    previous, signature, cycles = {}, None, 0
+    run = "run-" + uuid.uuid4().hex
+    while True:
+        cycles += 1
+        facts = None
+        if args.facts:
+            with args.facts.open("rb") as stream:
+                facts = decode(stream.read(MAX_BYTES + 1))
+            if not isinstance(facts, dict):
+                raise Invalid("invalid facts")
+        report = check(
+            args.root,
+            runtime,
+            args.mode,
+            repository=args.repo,
+            ref=getattr(args, "ref", None),
+            base=args.base,
+            standard_root=args.standard_root,
+            facts=facts,
+            trusted_lock=args.trusted_lock,
+        )
+        current = digest(encode(report))
+        rc = 0 if report["valid"] else 1
+        if current != signature:
+            bundle = proposals(report)
+            if len(bundle) > 500 and args.proposals:
+                raise Unavailable("too many findings for one Planfile bundle")
+            if args.proposals:
+                write_json(args.proposals, bundle)
+            previous = emit(args.events, report, previous, run)
+            if args.planfile:
+                try:
+                    report["intake"] = {"ok": True, "receipts": admit(args.planfile, bundle)}
+                except Unavailable as e:
+                    report["intake"] = {"ok": False, "error": str(e)}
+                    rc = 2
+            display(report, args.json or args.action == "watch")
+            signature = current if rc != 2 else None
+        if args.action == "check" or cycles == args.cycles:
+            return rc
+        time.sleep(args.interval)
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        return execute(args)
+    except KeyboardInterrupt:
+        return 130
+    except (
+        OSError,
+        ValueError,
+        UnicodeError,
+        Unavailable,
+        RecursionError,
+        subprocess.SubprocessError,
+    ) as e:
+        msg = (
+            str(e)
+            if isinstance(e, Unavailable)
+            else "Cannot read or verify inputs. Check paths, pins and schemas."
+        )
+        print(
+            json.dumps({"schema": "semcod.welllint/error/v1", "valid": False, "error": msg}),
+            file=sys.stderr,
+        )
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

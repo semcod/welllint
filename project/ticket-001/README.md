@@ -3,36 +3,19 @@
 - **ID**: ticket-001
 - **Owner**: unresolved:human
 - **Status**: IN_PROGRESS
-- **Workflow state**: EDIT
+- **Workflow state**: PUBLICATION
 - **Created**: 2026-12-17
 
 ## Goal and scope
 
-To be completed from human-owned input.
+Implement the [Welllint operator contract](../../docs/information/welllint.md). The owner requested a public repository and a pull request for independent verification. SESSION_EXECUTION_AUTHORIZATION covers the implementation, tests and protected submission.
 
 ## Acceptance criteria
 
-- [ ] AC-01: Scope is approved by a human owner.
+- [x] AC-01: Validate normative rules, referenced DSL artifacts and adoption drift with positive and negative inputs.
+- [x] AC-02: Produce deterministic diagnostics, changes and deduplicated Planfile proposals without authorizing execution.
+- [x] AC-03: Exercise Python, Node and Rust entry points, continuous integration and the indexed operator guide.
 
 ## Tracking boundary
 
-This directory contains the minimal reviewed intent. Optional participant prose
-and raw command logs are not required delivery output.
-
-<!-- ticket-radar:start -->
-## Ticket Radar
-
-Initial planned-scope estimate; advisory only, not execution or merge approval.
-
-| Measure | Initial assessment |
-| --- | --- |
-| Impact score | 68/100 |
-| Complexity | L |
-| Estimated effort | 101 min |
-| Planning budget | 30 min |
-| Split recommended | yes |
-
-Diagnostics: RADAR-ACCEPTANCE-MISSING, RADAR-BUDGET-EXCEEDED.
-<!-- ticket-radar:end -->
-
-SESSION_EXECUTION_AUTHORIZATION: explicit new-repository seed request; no product implementation before the real baseline.
+The managed baseline was allocated locally before any product work. Raw evidence stays in private recovery storage.

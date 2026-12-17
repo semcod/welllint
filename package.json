@@ -1,0 +1,25 @@
+{
+  "name": "@semcod/welllint",
+  "version": "0.1.0",
+  "description": "Node adapter for the installed Welllint Python engine",
+  "repository": "github:semcod/welllint",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "welllint-node": "bin/welllint.cjs"
+  },
+  "files": [
+    "bin/welllint.cjs",
+    "docs/information/welllint.md"
+  ],
+  "scripts": {
+    "test": "node bin/welllint.cjs check --mode all --repo semcod/welllint",
+    "prepare": "bash scripts/install-agent-hosts.sh"
+  },
+  "wellmanifest": {
+    "standard": "0.20.176",
+    "revision": "fbb3607dee7f8048f9b960e6d38a3d64dfb49949",
+    "gate": "project/governance-check.sh"
+  }
+}
