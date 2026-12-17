@@ -532,3 +532,141 @@ def test_schema_diagnostics_identify_the_missing_property(tmp_path, runtime):
     findings = [f for f in result["findings"] if f["code"] == "DSL-SCHEMA"]
     assert len({f["id"] for f in findings}) == len(findings) > 5
     assert any(f["subject"] == "$/required/artifacts" for f in findings)
+
+
+def _workflow():
+    import yaml
+
+    text = (ROOT / ".github/workflows/welllint.yml").read_text()
+    return yaml.load(text, Loader=yaml.BaseLoader), text
+
+
+def test_reusable_gate_binds_the_native_literal_check(tmp_path):
+    import runpy
+
+    workflow, text = _workflow()
+    assert workflow["permissions"] == {"contents": "read"}
+    call = workflow["on"]["workflow_call"]
+    assert call["inputs"]["mode"]["default"] == "project" and "secrets" not in call
+    assert set(call["outputs"]) == {"checked_revision", "errors", "report_sha256"}
+    job = workflow["jobs"]["verify"]
+    assert "if" not in job and "strategy" not in job
+    steps = job["steps"]
+    checkout = steps[0]["with"]
+    assert checkout["fetch-depth"] == "0" and checkout["persist-credentials"] == "false"
+    for step in steps:
+        if "uses" in step:
+            pin = step["uses"].rsplit("@", 1)[1]
+            assert len(pin) == 40 and int(pin, 16) > 0
+    scanner = next(i for i, step in enumerate(steps) if step.get("id") == "scan")
+    assert scanner > 0 and len(steps) > scanner + 1
+    assert all(
+        step.get("if") == "github.repository == 'semcod/welllint' && !inputs.mode"
+        for step in steps[scanner + 1 :]
+    )
+    assert all("if" not in s for s in steps[: scanner + 1])
+    trusted = "\n".join(s.get("run", "") for s in steps[: scanner + 1])
+    assert "--require-hashes" in trusted and "--no-build-isolation" in trusted
+    assert (
+        "pip install '." not in trusted and "secrets." not in text and "upload-artifact" not in text
+    )
+
+    reference = "semcod/welllint/.github/workflows/welllint.yml@" + "a" * 40
+    source = ".github/reusable-workflows/welllint.yml"
+    write(tmp_path, source, text)
+    write(
+        tmp_path,
+        ".github/reusable-workflows.lock.json",
+        json.dumps(
+            {
+                "schema": "new-project.reusable-workflows/v1",
+                "workflows": [
+                    {"uses": reference, "sourceFile": source, "sourceSha256": digest(text.encode())}
+                ],
+            }
+        ),
+    )
+    resolver = runpy.run_path(str(ROOT / ".governance/generate_required_checks.py"))
+    caller = (
+        "on:\n  pull_request:\njobs:\n  policy:\n    name: Policy\n    uses: " + reference + "\n"
+    )
+    sources = resolver["reusable_sources"](tmp_path)
+    assert resolver["resolved_checks_text"](caller, sources, []) == [
+        "Policy / Contracts and adapters"
+    ]
+    write(tmp_path, source, text + "\n")
+    with pytest.raises(SystemExit):
+        resolver["reusable_sources"](tmp_path)
+
+
+def _scan(tmp_path, **override):
+    workflow, _ = _workflow()
+    scanner = next(s for s in workflow["jobs"]["verify"]["steps"] if s.get("id") == "scan")
+    bind = tmp_path / "welllint-verify"
+    bind.symlink_to(sys.prefix, target_is_directory=True)
+    out = tmp_path / "outputs"
+
+    def revision(ref):
+        return subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", ref], text=True
+        ).strip()
+
+    env = dict(
+        os.environ,
+        GITHUB_EVENT_NAME="pull_request",
+        GITHUB_WORKSPACE=str(ROOT),
+        GITHUB_SHA=revision("HEAD"),
+        GITHUB_REPOSITORY="semcod/welllint",
+        WELLMANIFEST_BASE_SHA=revision("HEAD^1"),
+        WELLLINT_MODE="all",
+        WELLLINT_RUNTIME=str(CACHE.resolve()),
+        RUNNER_TEMP=str(tmp_path),
+        GITHUB_OUTPUT=str(out),
+    )
+    env.update(override)
+    proc = subprocess.run(
+        ["bash", "-ec", scanner["run"]],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=90,
+        check=False,
+    )
+    return proc, dict(
+        line.split("=", 1) for line in out.read_text().splitlines()
+    ) if out.exists() else {}
+
+
+@pytest.mark.parametrize("event", ["pull_request", "merge_group", "push"])
+def test_reusable_gate_uses_immutable_objects_and_safe_outputs(tmp_path, runtime, event):
+    proc, data = _scan(tmp_path, GITHUB_EVENT_NAME=event)
+    assert proc.returncode == 0, (proc.stderr, proc.stdout)
+    assert data["errors"] == "0" and len(data["report_sha256"]) == 64
+    assert (
+        data["checked_revision"]
+        == subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    )
+    assert set(data) == {"checked_revision", "errors", "report_sha256"}
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"GITHUB_EVENT_NAME": "pull_request_target"},
+        {"WELLMANIFEST_BASE_SHA": "HEAD"},
+        {"WELLMANIFEST_BASE_SHA": "0" * 40},
+        {"GITHUB_SHA": "f" * 40},
+        {"WELLLINT_MODE": "--repo other/repo"},
+        {"GITHUB_REPOSITORY": "untrusted\n::warning::example"},
+    ],
+)
+def test_bad_event_or_binding_cannot_pass(tmp_path, options):
+    proc, data = _scan(tmp_path, **options)
+    assert proc.returncode == 2 and not data
+    assert b"::warning::" not in proc.stdout + proc.stderr
+
+
+def test_gate_propagates_static_findings_and_no_raw_report(tmp_path, runtime):
+    proc, data = _scan(tmp_path, GITHUB_REPOSITORY="example/other")
+    assert proc.returncode == 1 and int(data["errors"]) > 0
+    assert b"CI-OWNER" in proc.stdout and b'"findings"' not in proc.stdout

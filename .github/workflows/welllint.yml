@@ -1,5 +1,22 @@
 name: Welllint
 on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Static profile (project, contracts, standard or all)
+        type: string
+        required: false
+        default: project
+    outputs:
+      checked_revision:
+        description: Git object inspected by the static checker
+        value: ${{ jobs.verify.outputs.checked_revision }}
+      errors:
+        description: Number of static errors
+        value: ${{ jobs.verify.outputs.errors }}
+      report_sha256:
+        description: SHA-256 of canonical report bytes
+        value: ${{ jobs.verify.outputs.report_sha256 }}
   pull_request:
   merge_group:
   push:
@@ -11,8 +28,13 @@ jobs:
   verify:
     name: Contracts and adapters
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      checked_revision: ${{ steps.scan.outputs.checked_revision }}
+      errors: ${{ steps.scan.outputs.errors }}
+      report_sha256: ${{ steps.scan.outputs.report_sha256 }}
     env:
+      WELLMAN_NO_AUTO_HOST_SYNC: "1"
       WELLMANIFEST_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
       WELLLINT_RUNTIME: ${{ github.workspace }}/.subactor/cache/welllint
       WELLLINT_PYTHON: ${{ github.workspace }}/.venv/bin/python
@@ -21,12 +43,107 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: "3.13"
+      - name: Prepare the reviewed verifier outside the checkout
+        id: prepare
+        env:
+          WELLLINT_RUNTIME: ${{ runner.temp }}/welllint-runtime
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python -IB -m venv welllint-verify
+          tools="$RUNNER_TEMP/welllint-verify/bin/python"
+          # Linux x86-64, CPython 3.13. Only the two reviewed sources require builds.
+          "$tools" -IB -m pip --isolated install --disable-pip-version-check \
+            --require-hashes --only-binary=:all: --no-deps -r /dev/stdin <<'LOCK'
+          attrs==26.1.0 --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309
+          jsonschema==4.26.0 --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce
+          jsonschema-specifications==2025.9.1 --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe
+          packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+          PyYAML==6.0.5 --hash=sha256:7ff4001d34d9ff63ad938638843db68848258d6c7f5d3590b2fd95ace847002e
+          referencing==0.37.0 --hash=sha256:381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231
+          rpds-py==2026.9.1 --hash=sha256:7868b85224291c6cb6759f9b5adb9745f486d226f62b16a614dd5a2a5ab2b35b
+          setuptools==82.0.1 --hash=sha256:a59e362652f08dcd477c78bb6e7bd9d80a7995bc73ce773050228a348ce2e5bb
+          typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+          wheel==0.46.3 --hash=sha256:4b399d56c9d9338230118d705d9737a2a468ccca63d5e813e2a4fc7815d8bc4d
+          LOCK
+          "$tools" -IB -m pip --isolated install --disable-pip-version-check \
+            --require-hashes --no-index --no-deps --no-build-isolation -r /dev/stdin <<'LOCK'
+          wellman @ https://codeload.github.com/wellmanifest/wellman/zip/d540629311dbe67508b023f90d3289dc8e81edb1 --hash=sha256:0b93ae84fb24baa75f74c3d54c2659a7f250153b3eb9c79fa3b08acc9f127540
+          welllint @ https://codeload.github.com/semcod/welllint/zip/87642b11df1aee8f7081eb7debf3c9d3fc930c8b --hash=sha256:06e0b32936f1455af5bd785adbf893c105a4c26ca7fe4197207b4301da19812f
+          LOCK
+          "$tools" -IB -m pip --isolated check
+          "$tools" -IB -m welllint prepare --download
+      - name: Check immutable Git inputs
+        id: scan
+        env:
+          WELLLINT_RUNTIME: ${{ runner.temp }}/welllint-runtime
+          WELLLINT_MODE: ${{ inputs.mode || 'project' }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/welllint-verify/bin/python" -IB - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(condition, message):
+              if not condition:
+                  print("::error::" + message)
+                  raise SystemExit(2)
+
+          env = os.environ
+          mode = env["WELLLINT_MODE"]
+          base, head = env["WELLMANIFEST_BASE_SHA"], env["GITHUB_SHA"]
+          repo, root = env["GITHUB_REPOSITORY"], env["GITHUB_WORKSPACE"]
+          require(env["GITHUB_EVENT_NAME"] in {"pull_request", "merge_group", "push"}, "Unsupported event")
+          require(mode in {"project", "contracts", "standard", "all"}, "Unknown Welllint profile")
+          require(re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo), "Invalid repository")
+          require(base != head and all(re.fullmatch("[0-9a-f]{40}", x) and int(x, 16) for x in (base, head)),
+                  "Two distinct full Git revisions are required")
+
+          def git(*args):
+              return subprocess.run(["git", "--no-replace-objects", "-C", root, *args],
+                                    capture_output=True, timeout=30)
+
+          current = git("rev-parse", "--verify", "HEAD")
+          require(current.returncode == 0 and current.stdout.strip() == head.encode(), "Unexpected checkout")
+          require(git("merge-base", "--is-ancestor", base, head).returncode == 0, "Base missing or unrelated")
+          result = subprocess.run(
+              [sys.executable, "-IB", "-m", "welllint", "check", "--root", root, "--repo", repo,
+               "--mode", mode, "--ref", head, "--base", base, "--json"],
+              capture_output=True, timeout=300,
+          )
+          require(result.returncode in (0, 1), "Welllint could not complete the check")
+          raw = result.stdout.removesuffix(b"\n")
+          report = json.loads(raw)
+          errors = [item for item in report["findings"] if item["level"] == "error"]
+          require(report["schema"] == "semcod.welllint/report/v1" and report["revision"] == head
+                  and report["repository"] == repo and report["mode"] == mode and report["coverage"]["base"] == base
+                  and report["errors"] == len(errors) and report["valid"] == (not errors)
+                  and result.returncode == int(bool(errors)), "Mismatched Welllint receipt")
+          digest = hashlib.sha256(raw).hexdigest()
+          # Never interpolate a path, message or subject from the target into a workflow command.
+          for item in errors[:20]:
+              require(re.fullmatch("[A-Z0-9.-]+", item["code"]) and re.fullmatch("[a-f0-9]{64}", item["id"]),
+                      "Invalid finding identity")
+              print(f"::error::Welllint {item['code']} finding {item['id']}")
+          print(f"Welllint {mode} {base}..{head} errors={len(errors)} sha256={digest}")
+          with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
+              print(f"checked_revision={head}\nerrors={len(errors)}\nreport_sha256={digest}", file=out)
+          raise SystemExit(result.returncode)
+          PY
+      # Adopter calls end with the static check. Only direct events in this
+      # repository run the candidate package, native gate and adapter tests.
       - name: Install the package and pinned reference tools
+        if: github.repository == 'semcod/welllint' && !inputs.mode
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install '.[test,planfile]' 'wellman==0.23.7'
           .venv/bin/welllint prepare --download
       - name: Run governance, controls and delivery checks
+        if: github.repository == 'semcod/welllint' && !inputs.mode
         run: |
           set -euo pipefail
           source .venv/bin/activate
@@ -35,6 +152,7 @@ jobs:
           test -n "$WELLMANIFEST_BASE_SHA"
           welllint check --mode all --repo "$GITHUB_REPOSITORY" --base "$WELLMANIFEST_BASE_SHA" --json
       - name: Compare adapter output on the same checkout
+        if: github.repository == 'semcod/welllint' && !inputs.mode
         run: |
           set -euo pipefail
           rustc --edition 2021 -D warnings src/main.rs -o "$RUNNER_TEMP/welllint-rs"
