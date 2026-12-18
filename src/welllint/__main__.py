@@ -16,8 +16,15 @@ import uuid
 from pathlib import Path
 
 from . import MAX_BYTES, VERSION, Invalid, decode, digest, encode, valid_path
-from .contracts import RUNTIME_ID, Runtime, Unavailable, prepare
-from .project import check
+from .native import incomplete
+
+try:
+    from .contracts import RUNTIME_ID, Runtime, Unavailable, prepare
+    from .project import check
+except ImportError:
+    _READY = False
+else:
+    _READY = True
 
 
 def proposals(report):
@@ -80,11 +87,98 @@ def write_json(path: Path, payload):
     os.replace(stage.name, path)
 
 
-def emit(path, report, previous, run):
+def _failure_class(code):
+    cause = {
+        "WELLMAN-VERSION": "env_drift",
+        "WELLMAN-UNAVAILABLE": "transient_infra",
+    }.get(code)
+    return {"failure_class": cause} if cause else {}
+
+
+def _observer(args):
+    """Distinguish two checkouts or profiles without writing local paths."""
+    return digest(
+        encode(
+            [
+                "semcod.welllint/observer/v1",
+                args.repo,
+                args.mode,
+                str(args.root.resolve()),
+                getattr(args, "ref", None),
+                args.base,
+                args.trusted_lock,
+                args.wellman_version,
+                str(args.standard_root.resolve()) if args.standard_root else None,
+                str(args.facts.resolve()) if args.facts else None,
+            ]
+        )
+    )
+
+
+def _history(stream, repository, observer):
+    """Reconstruct only finding IDs and codes from complete, matching records."""
+    stream.seek(0)
+    previous = {}
+    while raw := stream.readline(MAX_BYTES + 1):
+        if not raw.endswith(b"\n"):
+            raise Invalid("truncated event")
+        row = decode(raw)
+        if not isinstance(row, dict):
+            raise Invalid("invalid stream record")
+        meta = row.get("metadata")
+        if (
+            row.get("schema") != "uritime.uribus.record/v1"
+            or row.get("source") != "welllint"
+            or row.get("repository") != repository
+            or not isinstance(meta, dict)
+            or meta.get("observer_sha256") != observer
+        ):
+            continue
+        key = meta.get("finding_id")
+        code = meta.get("code")
+        state = meta.get("state")
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", key)
+            or not isinstance(code, str)
+            or not re.fullmatch(r"[A-Z][A-Z0-9_-]{1,93}", code)
+            or row.get("summary") != code
+            or state not in ("detected", "absent")
+            or row.get("uri") != {"raw": "proc://welllint/" + state}
+            or row.get("status") != ("failed" if state == "detected" else "succeeded")
+            or (key in previous and previous[key]["code"] != code)
+        ):
+            raise Invalid("inconsistent event history")
+        if state == "detected":
+            previous[key] = {"code": code}
+        else:
+            previous.pop(key, None)
+    return previous
+
+
+def emit(path, report, previous, run, *, observer=None):
+    """Serialize a handoff between local launchers on the same event stream."""
+    if not path:
+        return _changes(None, report, previous, run, observer)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or path.exists() and not path.is_file():
+        raise Invalid("unsafe event stream")
+    flags = os.O_APPEND | os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "a+b") as stream:
+        if os.name == "posix":
+            import fcntl
+
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if observer:
+            previous = _history(stream, report["repository"], observer)
+        return _changes(stream, report, previous, run, observer)
+
+
+def _changes(stream, report, previous, run, observer):
     """Append URI Bus records only for changes. A broken scan is never a resolution."""
     now = dt.datetime.now(dt.UTC)
     active = {f["id"]: f for f in report["findings"] if f["level"] == "error"}
-    if any(
+    if incomplete(report) or any(
         f["code"].startswith(
             (
                 "DSL-INVALID",
@@ -100,7 +194,8 @@ def emit(path, report, previous, run):
         for f in active.values()
     ):
         active = {**previous, **active}
-    if path:
+    if stream is not None:
+        artifact = "sha256:" + digest(encode(report))
         records = []
         for key in sorted(active.keys() ^ previous.keys()):
             finding = active.get(key) or previous[key]
@@ -125,18 +220,17 @@ def emit(path, report, previous, run):
                         "metadata": {
                             "finding_id": key,
                             "code": finding["code"],
+                            **_failure_class(finding["code"]),
                             "state": event,
-                            "artifact_digest": "sha256:" + digest(encode(report)),
+                            "artifact_digest": artifact,
+                            **({"observer_sha256": observer} if observer else {}),
                         },
                     }
                 )
             )
         if records:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.is_symlink() or path.exists() and not path.is_file():
-                raise Invalid("unsafe event stream")
-            with path.open("ab") as stream:
-                stream.write(b"\n".join(records) + b"\n")
+            stream.seek(0, os.SEEK_END)
+            stream.write(b"\n".join(records) + b"\n")
     return active
 
 
@@ -153,7 +247,12 @@ def parser():
     )
     src.add_argument("--download", action="store_true", help="Fetch hash-pinned upstream files")
     for action in ("check", "watch"):
-        cmd = actions.add_parser(action)
+        cmd = actions.add_parser(action, allow_abbrev=False)
+        cmd.add_argument(
+            "--wellman-version",
+            metavar="X.Y.Z",
+            help="Run this exact installed Wellman check on a trusted local project",
+        )
         cmd.add_argument("--runtime", type=Path, default=runtime)
         cmd.add_argument("--root", type=Path, default=Path("."))
         cmd.add_argument("--repo", help="Expected owner/repository. Required for sensor outputs.")
@@ -229,16 +328,23 @@ def execute(args):
             standard_root=args.standard_root,
             facts=facts,
             trusted_lock=args.trusted_lock,
+            wellman_version=args.wellman_version,
         )
         current = digest(encode(report))
-        rc = 0 if report["valid"] else 1
+        rc = 2 if incomplete(report) else (0 if report["valid"] else 1)
         if current != signature:
             bundle = proposals(report)
             if len(bundle) > 500 and args.proposals:
                 raise Unavailable("too many findings for one Planfile bundle")
             if args.proposals:
                 write_json(args.proposals, bundle)
-            previous = emit(args.events, report, previous, run)
+            previous = emit(
+                args.events,
+                report,
+                previous,
+                run,
+                observer=_observer(args) if args.events else None,
+            )
             if args.planfile:
                 try:
                     report["intake"] = {"ok": True, "receipts": admit(args.planfile, bundle)}
@@ -246,18 +352,31 @@ def execute(args):
                     report["intake"] = {"ok": False, "error": str(e)}
                     rc = 2
             display(report, args.json or args.action == "watch")
-            signature = current if rc != 2 else None
+            signature = current if report.get("intake", {}).get("ok", True) else None
         if args.action == "check" or cycles == args.cycles:
             return rc
         time.sleep(args.interval)
 
 
+def _dependency_error():
+    message = "Install Welllint and its dependencies in the selected WELLLINT_PYTHON environment."
+    print(
+        json.dumps({"schema": "semcod.welllint/error/v1", "valid": False, "error": message}),
+        file=sys.stderr,
+    )
+    return 2
+
+
 def main(argv=None):
+    if not _READY:
+        return _dependency_error()
     args = parser().parse_args(argv)
     try:
         return execute(args)
     except KeyboardInterrupt:
         return 130
+    except ImportError:
+        return _dependency_error()
     except (
         OSError,
         ValueError,

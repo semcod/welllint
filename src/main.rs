@@ -1,6 +1,9 @@
 //! Keep the engine, exit codes and JSON contract identical across language adapters.
 use std::{env, process::Command, process::ExitCode};
 
+const RUNNER: &str = include_str!("welllint/_adapter.py");
+const VERSION: &str = include_str!("../VERSION");
+
 fn main() -> ExitCode {
     let binary = env::var_os("WELLLINT_PYTHON").unwrap_or_else(|| {
         if cfg!(windows) {
@@ -10,7 +13,7 @@ fn main() -> ExitCode {
         }
     });
     let result = Command::new(binary)
-        .args(["-I", "-m", "welllint"])
+        .args(["-IB", "-c", RUNNER, VERSION.trim()])
         .args(env::args_os().skip(1))
         .status();
     match result {

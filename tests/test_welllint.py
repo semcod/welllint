@@ -670,3 +670,333 @@ def test_gate_propagates_static_findings_and_no_raw_report(tmp_path, runtime):
     proc, data = _scan(tmp_path, GITHUB_REPOSITORY="example/other")
     assert proc.returncode == 1 and int(data["errors"]) > 0
     assert b"CI-OWNER" in proc.stdout and b'"findings"' not in proc.stdout
+
+
+def _receipt(root, *levels):
+    return {
+        "root": str(root),
+        "valid": "ERROR" not in levels,
+        "error_count": levels.count("ERROR"),
+        "warning_count": levels.count("WARNING"),
+        "findings": [
+            {
+                "code": "GOV-EXAMPLE-001",
+                "severity": level,
+                "path": "/private/sample-worktree",
+                "message": "untrusted diagnostic from a private file",
+                "remediation": "private instructions",
+            }
+            for level in levels
+        ],
+        "validation_scope": "implemented-checks",
+        "runtime_enforcement": "not_checked",
+    }
+
+
+def _local_cli(*args):
+    return [
+        "check",
+        "--runtime",
+        str(CACHE),
+        "--root",
+        str(ROOT),
+        "--mode",
+        "project",
+        "--repo",
+        "semcod/welllint",
+        "--json",
+        *map(str, args),
+    ]
+
+
+def _pin():
+    from importlib.metadata import version
+
+    return version("wellman")
+
+
+def test_native_guard_uses_installed_wellman(runtime, monkeypatch):
+    from welllint import native
+
+    calls = []
+    real = native._run
+
+    def observe(*args):
+        calls.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(native, "_run", observe)
+    previous = check(ROOT, runtime, "project", repository="semcod/welllint")
+    assert not calls and "wellman_check" not in previous["coverage"]
+    report = check(ROOT, runtime, "project", repository="semcod/welllint", wellman_version=_pin())
+    assert len(calls) == 1
+    assert report["valid"] and report["facts"]["WELLMAN_VALID"] is True, report["findings"]
+    control = report["coverage"]["wellman_check"]
+    assert control["status"] == "passed" and control["errors"] == 0
+    assert control["expected"] == _pin() and len(control["observation_sha256"]) == 64
+    assert report["coverage"]["runtime_execution"] == "not_checked"
+    assert report["coverage"]["protected_approval"] == "not_checked"
+
+
+def test_native_guard_requires_a_local_project_and_cannot_be_forged(sample, runtime):
+    for mode, keywords in (
+        ("standard", {"wellman_version": _pin()}),
+        ("contracts", {"wellman_version": _pin()}),
+        ("project", {"wellman_version": _pin(), "ref": "a" * 40}),
+        ("project", {"wellman_version": ">=0.23"}),
+        ("project", {"wellman_version": ""}),
+        ("project", {"wellman_version": True}),
+        ("all", {"facts": {"WELLMAN_VALID": True}}),
+    ):
+        with pytest.raises(Invalid):
+            check(sample, runtime, mode, repository=REPO, **keywords)
+    with pytest.raises(Invalid):
+        check(sample, runtime, "project", wellman_version=_pin())
+
+
+def test_native_guard_errors_are_sanitized_and_reach_the_policy(sample, runtime, monkeypatch):
+    from welllint import native
+
+    write(sample, POLICY, GOOD.replace("READY", "WELLMAN_VALID"))
+    opts = {"repository": "semcod/welllint", "wellman_version": _pin(), "standard_root": sample}
+    monkeypatch.setattr(native, "_run", lambda *_: (1, encode(_receipt(ROOT, "ERROR", "ERROR"))))
+    bad = check(ROOT, runtime, "project", **opts)
+    assert not bad["valid"] and {"GOV-WELLMAN", "STD-VIOLATION"} <= codes(bad)
+    assert bad["coverage"]["wellman_check"]["errors"] == 2
+    assert bad["facts"]["WELLMAN_VALID"] is False
+    assert len([f for f in bad["findings"] if f["code"] == "GOV-WELLMAN"]) == 1
+    assert "private" not in json.dumps([bad, proposals(bad)])
+    monkeypatch.setattr(native, "_run", lambda *_: (0, encode(_receipt(ROOT, "WARNING"))))
+    good = check(ROOT, runtime, "project", **opts)
+    assert good["valid"] and good["coverage"]["wellman_check"]["warnings"] == 1
+    assert good["facts"]["WELLMAN_VALID"] is True
+
+
+@pytest.mark.parametrize(
+    ("code", "overrides"),
+    [
+        (2, {}),
+        (-1, {}),
+        (1, {}),
+        (0, {"valid": False}),
+        (0, {"valid": 1}),
+        (0, {"root": "/other"}),
+        (0, {"error_count": False}),
+        (0, {"warning_count": 1}),
+        (0, {"validation_scope": "docs"}),
+        (0, {"runtime_enforcement": "verified"}),
+        (0, {"findings": ["bad"]}),
+        (0, {"findings": [{"severity": "PASS"}]}),
+        (0, {"findings": [{"severity": "ERROR", "code": "GOV-X"}]}),
+    ],
+)
+def test_native_guard_fail_closed(code, overrides, monkeypatch, capsys):
+    from welllint import native
+
+    raw = encode({**_receipt(ROOT), **overrides})
+    monkeypatch.setattr(native, "_run", lambda *_: (code, raw))
+    assert main(_local_cli("--wellman-version", _pin())) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert not result["valid"] and "WELLMAN-UNAVAILABLE" in codes(result)
+    assert not result["facts"]["WELLMAN_VALID"]
+
+
+def test_native_guard_watch_keeps_findings_on_skipped_and_broken_checks(
+    tmp_path, monkeypatch, capsys
+):
+    from welllint import native
+
+    events = tmp_path / "events.jsonl"
+    bundle = tmp_path / "proposals.json"
+    outcomes = iter(
+        [
+            (1, encode(_receipt(ROOT, "ERROR"))),
+            (0, b"private text"),
+            (0, b'{"a":1,"a":2}'),
+            (0, encode(_receipt(ROOT))),
+        ]
+    )
+    monkeypatch.setattr(native, "_run", lambda *_: next(outcomes))
+    args = _local_cli("--wellman-version", _pin(), "--events", events, "--proposals", bundle)
+    assert main(["watch", *args[1:], "--cycles", "4", "--interval", "0.1"]) == 0
+    rows = [json.loads(line) for line in events.read_text().splitlines()]
+    assert [(r["summary"], r["metadata"]["state"]) for r in rows[:2]] == [
+        ("GOV-WELLMAN", "detected"),
+        ("WELLMAN-UNAVAILABLE", "detected"),
+    ]
+    assert len(rows) == 4 and all(r["metadata"]["state"] == "absent" for r in rows[2:])
+    assert json.loads(bundle.read_text()) == []
+    assert "private" not in capsys.readouterr().out + events.read_text()
+    assert main(_local_cli("--wellman-version", "999.0.0", "--proposals", bundle)) == 2
+    mismatch = json.loads(capsys.readouterr().out)
+    assert mismatch["coverage"]["wellman_check"]["status"] == "version_mismatch"
+    assert "WELLMAN-VERSION" in codes(mismatch)
+    assert json.loads(bundle.read_text())[0]["source"]["tool"] == "welllint"
+
+
+def test_native_guard_runtime_unavailable(monkeypatch, capsys):
+    from welllint import native
+
+    def timeout(*_):
+        raise subprocess.TimeoutExpired("private invocation", 1)
+
+    monkeypatch.setattr(native, "_run", timeout)
+    assert main(_local_cli("--wellman-version", _pin())) == 2
+    result = capsys.readouterr()
+    assert "private" not in result.out + result.err
+    assert "WELLMAN-UNAVAILABLE" in codes(json.loads(result.out))
+
+
+def test_adapter_bootstrap_is_shared_and_rejects_mismatches(tmp_path):
+    import tomllib
+
+    from welllint import VERSION
+
+    config = json.loads((ROOT / "package.json").read_bytes())
+    adapter = "src/welllint/_adapter.py"
+    assert adapter in config["files"]
+    files = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["include"]
+    assert adapter in files and "VERSION" in files
+    runner = (ROOT / adapter).read_text(encoding="utf-8")
+    for flags, pin, expected in (([], VERSION, 0), ([], "999.1.1", 2), (["-S"], VERSION, 2)):
+        result = subprocess.run(
+            [sys.executable, "-IB", *flags, "-c", runner, pin, "--version"],
+            cwd=tmp_path,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == expected
+        if expected == 2:
+            assert "WELLLINT_PYTHON" in result.stderr and not result.stdout
+        else:
+            assert result.stdout.strip() == VERSION
+
+
+@pytest.mark.parametrize("dependency", ["wellman", "jsonschema"])
+def test_adapter_bootstrap_with_incomplete_engine(tmp_path, dependency):
+    # The package entry point itself must distinguish a broken install from a finding.
+    probe = (
+        "import sys; sys.modules[sys.argv[1]] = None; "
+        "from welllint.__main__ import main; raise SystemExit(main(['check']))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-IB", "-c", probe, dependency],
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2 and not result.stdout
+    assert json.loads(result.stderr)["valid"] is False
+    assert "WELLLINT_PYTHON" in result.stderr
+
+
+def test_native_guard_drift_survives_repetition(tmp_path, capsys):
+    store = tmp_path / "intake"
+    events = tmp_path / "signals.jsonl"
+    args = _local_cli(
+        "--wellman-version",
+        "999.0.0",
+        "--planfile",
+        store,
+        "--events",
+        events,
+    )
+    receipts = []
+    for _ in range(2):
+        assert main(args) == 2
+        report = json.loads(capsys.readouterr().out)
+        assert not report["valid"] and report["intake"]["ok"]
+        assert len(report["intake"]["receipts"]) == 1
+        receipts.append(report["intake"]["receipts"][0])
+    assert [r["created"] for r in receipts] == [True, False]
+    assert receipts[0]["ticket_id"] == receipts[1]["ticket_id"]
+    data = [json.loads(line) for line in events.read_text().splitlines()]
+    assert len(data) == 1
+    assert data[0]["metadata"]["state"] == "detected"
+    assert all(x["metadata"]["failure_class"] == "env_drift" for x in data)
+
+
+def test_event_journal_recovers_after_restart_and_is_scoped(sample, tmp_path, capsys):
+    events = tmp_path / "events.jsonl"
+    first = cli(sample, "--events", events)
+    second = first.copy()
+    second[second.index(REPO)] = "example/second"
+    write(sample, POLICY, GOOD.replace("ASSERT READY", "ASSERT FALSE"))
+    assert main(first) == main(second) == 1
+    original = events.read_bytes()
+    assert original
+    assert main(["watch", *first[1:], "--cycles", "1"]) == 1
+    assert events.read_bytes() == original
+    write(sample, POLICY, GOOD)
+    assert main(first) == 0
+    restored = events.read_bytes()
+    assert main(first) == 0 and events.read_bytes() == restored
+    assert main(second) == 0 and events.read_bytes() != restored
+    lines = [json.loads(x) for x in events.read_bytes().splitlines()]
+    owners = {r["repository"] for r in lines}
+    assert owners == {REPO, "example/second"}
+    for owner in owners:
+        subset = [r["metadata"] for r in lines if r["repository"] == owner]
+        old = {r["finding_id"] for r in subset if r["state"] == "detected"}
+        new = {r["finding_id"] for r in subset if r["state"] == "absent"}
+        assert old == new and len(subset) == 2 * len(old) > 0
+    recovered = [json.loads(x) for x in restored[len(original) :].splitlines()]
+    assert recovered and all(r["repository"] == REPO for r in recovered)
+    assert str(tmp_path) not in events.read_text()
+
+
+def test_event_journal_separates_check_profiles_and_incomplete_restarts(sample, tmp_path):
+    events = tmp_path / "events.jsonl"
+    args = cli(sample, "--events", events)
+    write(sample, POLICY, GOOD.replace("ASSERT READY", "ASSERT FALSE"))
+    assert main(args) == 1
+    write(sample, POLICY, "DOCUMENT INCOMPLETE")
+    assert main(args) == 1
+    write(sample, POLICY, GOOD)
+    assert main([*args, "--mode", "contracts"]) == 0
+    before = events.read_bytes()
+    assert all(json.loads(x)["metadata"]["state"] == "detected" for x in before.splitlines())
+    assert main(args) == 0
+    assert len(events.read_bytes().splitlines()) == 2 * len(before.splitlines())
+
+
+@pytest.mark.parametrize("broken", [b'{"unfinished":', b'{"a":1,"a":2}\n', b"bad\n"])
+def test_event_journal_preserves_broken_stream(sample, tmp_path, capsys, broken):
+    events = tmp_path / "events.jsonl"
+    events.write_bytes(broken)
+    write(sample, POLICY, GOOD.replace("ASSERT READY", "ASSERT FALSE"))
+    assert main(cli(sample, "--events", events)) == 2
+    assert events.read_bytes() == broken
+    assert "unfinished" not in capsys.readouterr().err
+
+
+def test_event_journal_refuses_malformed_matching_metadata(sample, capsys):
+    events = sample / "events.jsonl"
+    args = cli(sample, "--events", events)
+    write(sample, POLICY, GOOD.replace("ASSERT READY", "ASSERT FALSE"))
+    assert main(args) == 1
+    capsys.readouterr()
+    first = json.loads(events.read_bytes().splitlines()[0])
+    first["metadata"]["code"] = first["summary"] = "private\nmessage"
+    poisoned = encode(first) + b"\n"
+    events.write_bytes(poisoned)
+    write(sample, POLICY, GOOD)
+    assert main(args) == 2 and events.read_bytes() == poisoned
+    assert "private" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX stream lock")
+def test_event_journal_rejects_simultaneous_writer(sample, capsys):
+    import fcntl
+
+    events = sample / "events.jsonl"
+    args = cli(sample, "--events", events)
+    write(sample, POLICY, GOOD.replace("ASSERT READY", "ASSERT FALSE"))
+    with events.open("wb") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert main(args) == 2 and events.read_bytes() == b""
+    assert main(args) == 1 and events.read_bytes()

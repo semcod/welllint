@@ -2,8 +2,11 @@
 "use strict";
 
 const { spawnSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
+const { version } = require("../package.json");
+const runner = readFileSync(require.resolve("../src/welllint/_adapter.py"), "utf8");
 const python = process.env.WELLLINT_PYTHON || (process.platform === "win32" ? "python" : "python3");
-const result = spawnSync(python, ["-I", "-m", "welllint", ...process.argv.slice(2)], {
+const result = spawnSync(python, ["-IB", "-c", runner, version, ...process.argv.slice(2)], {
   stdio: "inherit",
   shell: false
 });
