@@ -197,6 +197,20 @@ class Tree:
         self.close()
 
 
+def finding_identity(repository, code, path, subject):
+    """Use the same bounded identity in reports and across event journal restarts."""
+    if path != "." and not valid_path(path):
+        path = "untrusted-" + digest(encode(path))
+    if not isinstance(subject, str) or not re.fullmatch(r"[a-zA-Z0-9_./,$+-]{0,256}", subject):
+        subject = "untrusted-" + digest(encode(subject))
+    return {
+        "id": digest(encode([repository, code, path, subject])),
+        "code": code,
+        "path": path,
+        "subject": subject,
+    }
+
+
 @dataclass
 class Report:
     repository: str
@@ -210,16 +224,8 @@ class Report:
     policies: set[str] = field(default_factory=set)
 
     def issue(self, code, path, message, subject="", *, line=None, level="error"):
-        if path != "." and not valid_path(path):
-            path = "untrusted-" + digest(encode(path))
-        if not isinstance(subject, str) or not re.fullmatch(r"[a-zA-Z0-9_./,$+-]{0,256}", subject):
-            subject = "untrusted-" + digest(encode(subject))
-        key = digest(encode([self.repository, code, path, subject]))
         finding = {
-            "id": key,
-            "code": code,
-            "path": path,
-            "subject": subject,
+            **finding_identity(self.repository, code, path, subject),
             "level": level,
             "message": message,
             "line": line,

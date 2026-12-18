@@ -15,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import MAX_BYTES, VERSION, Invalid, decode, digest, encode, valid_path
+from . import MAX_BYTES, VERSION, Invalid, decode, digest, encode, finding_identity, valid_path
 from .native import incomplete as native_incomplete
 from .protection import BranchProbe
 
@@ -182,6 +182,32 @@ def emit(path, report, previous, run, *, observer=None):
         return _changes(stream, report, previous, run, observer)
 
 
+def _unmeasured(report, previous, active):
+    """A missing finding can clear only if its rule was actually checked."""
+    pending = {
+        key for key, old in previous.items() if old["code"] == "STD-VIOLATION" and key not in active
+    }
+    if not pending:
+        return pending
+    # The journal intentionally contains no paths or document names. Rebuild
+    # identities from the scan, excluding invalid and ambiguous standards.
+    invalid = {
+        f["path"]
+        for f in active.values()
+        if f["code"].startswith("STD-") and f["code"] != "STD-VIOLATION"
+    }
+    duplicates = {f["subject"] for f in active.values() if f["code"] == "STD-DUPLICATE"}
+    for name, doc in report["documents"].items():
+        if not doc["evaluated"] or doc["path"] in invalid or name in duplicates:
+            continue
+        for rule in doc["rules"]:
+            identity = finding_identity(
+                report["repository"], "STD-VIOLATION", doc["path"], name + "/" + rule
+            )
+            pending.discard(identity["id"])
+    return pending
+
+
 def _changes(stream, report, previous, run, observer):
     """Append URI Bus records only for changes. A broken scan is never a resolution."""
     now = dt.datetime.now(dt.UTC)
@@ -202,6 +228,9 @@ def _changes(stream, report, previous, run, observer):
         for f in active.values()
     ):
         active = {**previous, **active}
+    else:
+        for key in _unmeasured(report, previous, active):
+            active[key] = previous[key]
     if stream is not None:
         artifact = "sha256:" + digest(encode(report))
         records = []

@@ -1,0 +1,130 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-006",
+  "summary": "Preserve policy violations while their evidence is missing",
+  "workstream": "integration",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-006/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "Cargo.toml",
+    "VERSION",
+    "docs/information/welllint.md",
+    "package.json",
+    "pyproject.toml",
+    "src/welllint/__init__.py",
+    "src/welllint/__main__.py",
+    "tests/test_welllint.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "placement": {
+    "home": "semcod",
+    "runtimeOwner": "semcod",
+    "shape": "both",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/dsl",
+      "wellmanifest/policy-dsl",
+      "wellmanifest/docs",
+      "wellmanifest/planfile",
+      "wellmanifest/wellman"
+    ]
+  },
+  "delivery": {
+    "acceptedBaseSha": "b7d4767d31b807519715f7fb65682d0dd89d79be",
+    "targetBranch": "main",
+    "outcome": "Require a fresh evaluation of the same policy rule before reporting a previously detected violation as absent. Keep independent evaluated rules observable during partial evidence loss.",
+    "nonGoals": [
+      "No release, deployment, privileged API calls or shared ticket writes.",
+      "No retroactive rewrite of the event stream and no automatic ticket closure."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 30,
+    "budgets": {
+      "maxAffectedComponents": 4,
+      "maxImplementationFiles": 8,
+      "maxPublicInterfaceChanges": 0,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Reuse the canonical finding identity to compare unresolved violations with rule identities in evaluated policy documents. Preserve existing journal keys, explicit evidence errors and review-only authority.",
+      "components": [
+        {
+          "name": "observer",
+          "paths": [
+            "src/welllint/__main__.py",
+            "src/welllint/__init__.py"
+          ]
+        },
+        {
+          "name": "verification",
+          "paths": [
+            "tests/test_welllint.py"
+          ]
+        },
+        {
+          "name": "guide",
+          "paths": [
+            "docs/information/welllint.md"
+          ]
+        },
+        {
+          "name": "version",
+          "paths": [
+            "VERSION",
+            "pyproject.toml",
+            "package.json",
+            "Cargo.toml"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the code and matching guidance through independent review. The event format and existing observer identity remain unchanged."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q"
+        ],
+        "evidence": "Keep a violation open across a lost measurement and a restart without duplicating alerts. Emit one absence only after an evaluated recovery."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python -m pytest -q"
+        ],
+        "evidence": "Check two independent standards across passing, failing and unknown facts. Preserve conservative handling of unusable scans and unmeasured rules."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "python -m pytest -q",
+          "./project/governance-check.sh",
+          "wellman check --json"
+        ],
+        "evidence": "Document partial observations, verify version alignment and run repository checks and the test suite."
+      }
+    ]
+  }
+}
