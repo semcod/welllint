@@ -1,6 +1,6 @@
 {
   "name": "@semcod/welllint",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Node adapter for the installed Welllint Python engine",
   "repository": "github:semcod/welllint",
   "engines": {
@@ -11,6 +11,7 @@
   },
   "files": [
     "bin/welllint.cjs",
+    "src/welllint/_adapter.py",
     "docs/information/welllint.md"
   ],
   "scripts": {

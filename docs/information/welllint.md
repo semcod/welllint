@@ -3,18 +3,20 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "welllint",
   "kind": "information",
-  "version": 2,
+  "version": 3,
   "title": "Checking a standard and its adopters with Welllint",
   "status": "draft",
   "owner": "semcod/welllint",
   "scope": "repository",
   "created": "2026-12-17",
-  "updated": "2026-12-17",
-  "review_after": "2027-03-17",
-  "source_revision": "87642b11df1aee8f7081eb7debf3c9d3fc930c8b",
+  "updated": "2026-12-18",
+  "review_after": "2027-03-18",
+  "source_revision": "4f7e9d7c38a3babcafa45b47eb71acb4e8bf73f8",
   "affected_repositories": ["semcod/welllint"],
   "evidence": [
     "repo://semcod/welllint/tests/test_welllint.py",
+    "repo://semcod/welllint/src/welllint/native.py",
+    "repo://semcod/welllint/src/welllint/_adapter.py",
     "repo://semcod/welllint/.github/workflows/welllint.yml",
     "repo://semcod/welllint/.governance/generate_required_checks.py",
     "https://github.com/wellmanifest/wellman/tree/d540629311dbe67508b023f90d3289dc8e81edb1",
@@ -45,6 +47,7 @@ It never executes a test or action named in a policy.
 | `welllint check` | Is there a well-formed, testable Welllint standard? |
 | `welllint check --mode contracts` | Do the discovered Policy DSL, registry and manifest inputs pass the supported structural checks? |
 | `welllint check --mode project --repo org/name` | Does this checkout have internally consistent governance, release and contract inputs? |
+| `welllint check --mode project --repo org/name --wellman-version X.Y.Z` | Does the approved local Wellman also accept this working tree? |
 | `welllint check --mode all --repo org/name` | Do the standards in this checkout also accept the observed project facts? |
 
 The standard profile below uses the Policy DSL v1 grammar. Welllint also checks
@@ -97,7 +100,7 @@ fails the whole document.
 
 ```dsl
 DOCUMENT WELLLINT_ADOPTION
-VERSION 2
+VERSION 3
 MODE STRICT
 PURPOSE "Verify repository adoption and synchronized release metadata"
 POLICY "semcod.welllint/standard/v1"
@@ -153,6 +156,68 @@ Use `--ref` with a full commit SHA to inspect a Git tree without changing the
 checkout. Use `--base` for removed contracts, standard version checks and
 lock changes. A reviewed lock migration needs an independently supplied
 `--trusted-lock` SHA-256. Do not compute that value from the candidate in CI.
+
+### Require an installed Wellman check locally
+
+On a trusted working tree, put the reviewed Wellman version in the harness
+configuration. Use one command for Codex, Claude Code, agy or a terminal.
+Choose the same installed interpreter for the Python, Node and Rust clients.
+
+```sh
+export WELLLINT_PYTHON="$PWD/.venv/bin/python"
+export WELLLINT_RUNTIME="$PWD/.subactor/cache/welllint"
+: "${APPROVED_WELLMAN_VERSION:?Set the exact version reviewed for this checkout}"
+"$WELLLINT_PYTHON" -IB -m welllint check --mode project --repo org/name \
+  --wellman-version "$APPROVED_WELLMAN_VERSION" --json
+```
+
+Set the pin independently of the candidate. Verify its wheel or source digest
+during installation. A version match alone cannot identify a build. The
+[local check](../../src/welllint/native.py) accepts a three-part numeric version
+with an explicit repository in `project` or `all` mode. It checks the installed
+distribution and isolated interpreter, disables host synchronization and calls
+`wellman check --root … --json` with a 60-second timeout. The root, check scope,
+exit status, errors, warnings and finding severities must agree. Keep the
+[static workflow](../../.github/workflows/welllint.yml) for untrusted PRs.
+The local option rejects `--ref`. The two scans observe a mutable working
+directory, so preserve the exact revision in protected CI separately.
+
+| Exit | Result | Response |
+|---|---|---|
+| 0 | All requested checks passed | Inspect warnings separately. |
+| 1 | A check found violations | Resolve the named rules. Each distinct native error code creates one `GOV-WELLMAN` finding. |
+| 2 | A required tool, input or delivery step failed | Inspect `WELLMAN-VERSION` or `WELLMAN-UNAVAILABLE` when present. Restore the environment and rerun. |
+
+Read `coverage.wellman_check` for the expected version and result. A completed
+check adds counts and a digest over the sorted severity and code pairs.
+Native paths and messages stay out of the report. The reserved boolean
+`WELLMAN_VALID` is available to policies on this run. An accepted aggregate
+with zero errors sets it to true. A skipped or failed run cannot satisfy it.
+`--facts` cannot supply it. Without the option, this fact is absent.
+Runtime enforcement and independent approval each require separate evidence.
+
+Use the same option on `watch`. A version mismatch or unusable receipt keeps
+earlier findings active in the event stream until a completed check supersedes
+them. A broken installation can prevent the CLI from starting. Also monitor
+its exit status outside the process. Do not treat silence as success.
+
+### Hand a check from one harness to another
+
+Use one private, append-only JSONL file for successive launches with
+`--events`. Each writer reads the stream under an advisory lock on POSIX.
+It reconstructs outstanding IDs from records for the same repository,
+checkout, mode, comparison, policy paths and requested Wellman pin.
+The scope digest excludes the currently installed version and the process ID.
+A second harness seeing the same problem emits no duplicate. After a successful
+repair check, the next harness appends one `absent` event per resolved ID.
+Planfile intake deduplicates tickets separately.
+
+Run one writer at a time. Retry after a lock conflict. Preserve a damaged or
+partial line for recovery before resuming the stream. Each handoff reads the
+file sequentially, so keep streams dedicated to the sensor and archive
+deliberately. A fresh file, a changed scope or a pre-0.2 stream with no scope
+digest starts a new observation history. Reconcile any older open cases
+separately. A missing event cannot resolve an incident.
 
 ### Add the read-only check to CI
 
@@ -275,6 +340,10 @@ the source checkout run `node bin/welllint.cjs --version` or install the
 Rust adapter with `cargo install --path .`. Set `WELLLINT_PYTHON` to the
 absolute path of the Python interpreter where Welllint is installed. Both
 adapters pass arguments directly without a shell and preserve standard streams.
+The [shared launcher](../../src/welllint/_adapter.py) checks for Python 3.11+
+and the matching Welllint package version before passing control to the CLI.
+Install all three packages from the same reviewed revision. A missing engine,
+version mismatch or incomplete installation returns 2.
 
 <!-- docs:section limitations -->
 ## Limitations

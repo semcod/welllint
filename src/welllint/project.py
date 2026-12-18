@@ -13,6 +13,7 @@ from pathlib import Path
 from wellman.docs_adoption import SUPPORTED_DOCS_POLICIES
 
 from . import REVISION, SLUG, Invalid, Report, Tree, digest, encode, valid_path
+from . import native as wellman_check
 from .contracts import RUNTIME_ID, Runtime, compare, scan_contracts
 
 MANIFEST = ".governance/manifest.json"
@@ -29,6 +30,7 @@ FACTS = {
     "DSL_VALID",
     "CI_DECLARED",
     "WELLMAN_DEPENDENCY",
+    "WELLMAN_VALID",
 }
 BROKEN = (Invalid, ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError)
 
@@ -267,7 +269,10 @@ def check(
     standard_root=None,
     facts=None,
     trusted_lock=None,
+    wellman_version=None,
 ):
+    if wellman_version is not None:
+        wellman_check.validate(wellman_version, mode, repository, ref)
     if mode not in ("standard", "contracts", "project", "all"):
         raise Invalid("unknown check mode")
     if facts is not None and (
@@ -329,6 +334,9 @@ def check(
             report.coverage[k] for k in ("manifests", "policy_1", "policy_1.1")
         ):
             report.issue("DSL-NONE", ".", "No supported contracts were validated.")
+        installed = version("wellman")
+        if wellman_version is not None:
+            wellman_check.observe(report, root, wellman_version, installed)
         if standard_root:
             standard = stack.enter_context(Tree(standard_root))
             origin = Report(repo, "standard", None)
@@ -354,7 +362,7 @@ def check(
             report.issue("STD-NONE", ".", "Provide a semcod.welllint/standard/v1 policy.")
         report.coverage.update(
             runtime=RUNTIME_ID,
-            wellman=version("wellman"),
+            wellman=installed,
             inputs=digest(encode(tree.hashes)),
             base=base,
             trusted_lock=trusted_lock,
