@@ -3,7 +3,7 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "welllint",
   "kind": "information",
-  "version": 4,
+  "version": 5,
   "title": "Checking a standard and its adopters with Welllint",
   "status": "draft",
   "owner": "semcod/welllint",
@@ -11,10 +11,12 @@
   "created": "2026-12-17",
   "updated": "2026-12-18",
   "review_after": "2027-03-18",
-  "source_revision": "48c5e8fe2737d010af1039455868d8f09e4c0320",
+  "source_revision": "b7d4767d31b807519715f7fb65682d0dd89d79be",
   "affected_repositories": ["semcod/welllint"],
   "evidence": [
     "repo://semcod/welllint/tests/test_welllint.py",
+    "repo://semcod/welllint/src/welllint/__main__.py",
+    "repo://semcod/welllint/src/welllint/__init__.py",
     "repo://semcod/welllint/src/welllint/native.py",
     "repo://semcod/welllint/src/welllint/protection.py",
     "https://docs.github.com/en/rest/branches/branches",
@@ -105,7 +107,7 @@ fails the whole document.
 
 ```dsl
 DOCUMENT WELLLINT_ADOPTION
-VERSION 4
+VERSION 5
 MODE STRICT
 PURPOSE "Verify repository adoption and synchronized release metadata"
 POLICY "semcod.welllint/standard/v1"
@@ -281,6 +283,24 @@ file sequentially, so keep streams dedicated to the sensor and archive
 deliberately. A fresh file, a changed scope or a pre-0.2 stream with no scope
 digest starts a new observation history. Reconcile any older open cases
 separately. A missing event cannot resolve an incident.
+
+### When a policy loses an input
+
+Suppose two standards fail. The next check has enough facts to confirm that
+the second now passes, but the first has lost a measurement. You should see
+one `absent` for the second violation and a new `STD-EVIDENCE` for the first
+standard. Its original `STD-VIOLATION` stays open in the journal. A report is
+a snapshot of this scan and can omit that violation while evidence is missing.
+
+Restore the input and rerun the same check. If the rule fails again, only the
+evidence gap clears. If it passes, the violation clears too. Restarting the
+watch or switching harnesses preserves this behavior when both use the same
+scope and journal. Neither event closes a Planfile ticket.
+
+A violation needs a valid evaluation at the same path with the same document
+name and rule ID. Removing or renaming the rule cannot confirm a repair.
+Review any retired identities and pre-upgrade absences against their evidence
+before recording a verdict. Existing journals are never rewritten.
 
 ### Add the read-only check to CI
 

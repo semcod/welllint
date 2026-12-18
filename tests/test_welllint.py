@@ -949,6 +949,64 @@ def test_event_journal_recovers_after_restart_and_is_scoped(sample, tmp_path, ca
     assert str(tmp_path) not in events.read_text()
 
 
+def test_partial_evidence_never_clears_an_unmeasured_rule(sample, capsys):
+    # Identical rule numbers in different documents must resolve independently.
+    other = GOOD.replace("EXAMPLE", "SECOND").replace("READY", "CHECKED")
+    write(sample, "other.policy", other)
+    events = sample / "events.jsonl"
+    facts = sample / "facts.json"
+    args = cli(sample, "--mode", "standard", "--events", events, "--facts", facts)
+
+    def launch(expected, **values):
+        before = events.stat().st_size if events.exists() else 0
+        facts.write_bytes(encode(values))
+        assert main(["watch", *args[1:], "--cycles", "1"]) == expected
+        report = json.loads(capsys.readouterr().out)
+        ids = {f["subject"]: f["id"] for f in report["findings"]}
+        updates = [json.loads(x)["metadata"] for x in events.read_bytes()[before:].splitlines()]
+        return ids, sorted((v["state"], v["finding_id"]) for v in updates)
+
+    failed, changes = launch(1, READY=False, CHECKED=False)
+    first, second = failed["EXAMPLE/TEST-001"], failed["SECOND/TEST-001"]
+    assert changes == sorted([("detected", first), ("detected", second)])
+    missing, changes = launch(1, CHECKED=True)
+    assert changes == [("absent", second), ("detected", missing["READY"])]
+    assert launch(1, CHECKED=True)[1] == []
+    assert launch(1, CHECKED=True, READY=False)[1] == [("absent", missing["READY"])]
+    assert launch(1, CHECKED=True)[1] == [("detected", missing["READY"])]
+    assert launch(0, CHECKED=True, READY=True)[1] == sorted(
+        [("absent", first), ("absent", missing["READY"])]
+    )
+    assert launch(0, CHECKED=True, READY=True)[1] == []
+
+
+@pytest.mark.parametrize("change", ["removed", "unreadable_rule", "missing_action"])
+def test_unevaluated_rule_identity_survives_policy_edits(sample, runtime, change):
+    from welllint.__main__ import emit
+
+    write(sample, "other.policy", GOOD.replace("EXAMPLE", "SECOND"))
+    events = sample / "events.jsonl"
+    failed = check(sample, runtime, "standard", facts={"READY": False})
+    first = next(f["id"] for f in failed["findings"] if f["path"] == POLICY)
+    emit(events, failed, {}, "before", observer="reviewer")
+    if change == "removed":
+        (sample / POLICY).unlink()
+    elif change == "unreadable_rule":
+        write(sample, POLICY, GOOD.replace("ASSERT READY", "ASSERT UNDECLARED"))
+    else:
+        write(sample, POLICY, GOOD.replace("DO VALIDATE", "DO LOG"))
+    partial = check(sample, runtime, "standard", facts={"READY": True})
+    assert first in emit(events, partial, {}, "partial", observer="reviewer")
+    write(sample, POLICY, GOOD)
+    fixed = check(sample, runtime, "standard", facts={"READY": True})
+    assert emit(events, fixed, {}, "fixed", observer="reviewer") == {}
+    rows = [json.loads(line) for line in events.read_bytes().splitlines()]
+    assert [r["run_id"] for r in rows if r["metadata"]["finding_id"] == first] == [
+        "before",
+        "fixed",
+    ]
+
+
 def test_event_journal_separates_check_profiles_and_incomplete_restarts(sample, tmp_path):
     events = tmp_path / "events.jsonl"
     args = cli(sample, "--events", events)
