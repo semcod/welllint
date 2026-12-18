@@ -16,7 +16,8 @@ import uuid
 from pathlib import Path
 
 from . import MAX_BYTES, VERSION, Invalid, decode, digest, encode, valid_path
-from .native import incomplete
+from .native import incomplete as native_incomplete
+from .protection import BranchProbe
 
 try:
     from .contracts import RUNTIME_ID, Runtime, Unavailable, prepare
@@ -87,15 +88,21 @@ def write_json(path: Path, payload):
     os.replace(stage.name, path)
 
 
+def incomplete(report):
+    branch = report["coverage"].get("branch_protection", {})
+    return native_incomplete(report) or branch.get("status") == "unavailable"
+
+
 def _failure_class(code):
     cause = {
         "WELLMAN-VERSION": "env_drift",
         "WELLMAN-UNAVAILABLE": "transient_infra",
+        "PROTECTION-UNAVAILABLE": "transient_infra",
     }.get(code)
     return {"failure_class": cause} if cause else {}
 
 
-def _observer(args):
+def _observer(args, probe=None):
     """Distinguish two checkouts or profiles without writing local paths."""
     return digest(
         encode(
@@ -110,6 +117,7 @@ def _observer(args):
                 args.wellman_version,
                 str(args.standard_root.resolve()) if args.standard_root else None,
                 str(args.facts.resolve()) if args.facts else None,
+                *([probe.identity] if probe else []),
             ]
         )
     )
@@ -255,6 +263,18 @@ def parser():
         )
         cmd.add_argument("--runtime", type=Path, default=runtime)
         cmd.add_argument("--root", type=Path, default=Path("."))
+        cmd.add_argument("--github-branch", help="Opt in to a live, read-only GitHub branch check")
+        cmd.add_argument("--require-check", action="append", help="Exact check name, repeatable")
+        cmd.add_argument(
+            "--require-current-review",
+            action="store_true",
+            help="Require a review and dismissal of stale approvals",
+        )
+        cmd.add_argument(
+            "--github-token-stdin",
+            action="store_true",
+            help="Read one token line from a trusted pipe for this observation",
+        )
         cmd.add_argument("--repo", help="Expected owner/repository. Required for sensor outputs.")
         cmd.add_argument(
             "--mode", choices=["standard", "contracts", "project", "all"], default="standard"
@@ -308,6 +328,33 @@ def execute(args):
     ):
         raise Unavailable("use a positive cycle count and an interval >= 0.1 seconds")
     runtime = Runtime(args.runtime)
+    probe = None
+    if (
+        args.github_branch is not None
+        or args.require_check
+        or args.require_current_review
+        or args.github_token_stdin
+    ):
+        if (
+            args.mode not in ("project", "all")
+            or getattr(args, "ref", None)
+            or not args.repo
+            or not args.github_branch
+            or not args.require_check
+        ):
+            raise Invalid("branch checks require explicit local project and check names")
+        token = None
+        if args.github_token_stdin:
+            if sys.stdin is None or sys.stdin.isatty() or not hasattr(sys.stdin, "buffer"):
+                raise Invalid("supply the token through a trusted pipe")
+            token = sys.stdin.buffer.readline(514).removesuffix(b"\n")
+        probe = BranchProbe(
+            args.repo,
+            args.github_branch,
+            args.require_check,
+            args.require_current_review,
+            token=token,
+        )
     previous, signature, cycles = {}, None, 0
     run = "run-" + uuid.uuid4().hex
     while True:
@@ -329,6 +376,7 @@ def execute(args):
             facts=facts,
             trusted_lock=args.trusted_lock,
             wellman_version=args.wellman_version,
+            branch_probe=probe,
         )
         current = digest(encode(report))
         rc = 2 if incomplete(report) else (0 if report["valid"] else 1)
@@ -343,7 +391,7 @@ def execute(args):
                 report,
                 previous,
                 run,
-                observer=_observer(args) if args.events else None,
+                observer=_observer(args, probe) if args.events else None,
             )
             if args.planfile:
                 try:

@@ -1,0 +1,135 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-004",
+  "summary": "Report missing GitHub branch protections independently of local CI declarations",
+  "workstream": "integration",
+  "classification": {
+    "kind": "FEATURE",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-004/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    "Cargo.toml",
+    "VERSION",
+    "docs/information/welllint.md",
+    "package.json",
+    "pyproject.toml",
+    "src/welllint/__main__.py",
+    "src/welllint/project.py",
+    "src/welllint/protection.py",
+    "tests/test_welllint.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "placement": {
+    "home": "semcod",
+    "runtimeOwner": "semcod",
+    "shape": "both",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/dsl",
+      "wellmanifest/policy-dsl",
+      "wellmanifest/docs",
+      "wellmanifest/planfile",
+      "wellmanifest/wellman"
+    ]
+  },
+  "delivery": {
+    "acceptedBaseSha": "48c5e8fe2737d010af1039455868d8f09e4c0320",
+    "targetBranch": "main",
+    "outcome": "Detect when a GitHub branch lacks the review or required checks expected by the caller, even if a repository contains valid workflow files. Provide the same facts, findings and change signals to every supported harness.",
+    "nonGoals": [
+      "No settings change, deployment, release, write API, merge authorization or approval of any revision.",
+      "Do not infer reviewer identity or operational enforcement from a branch projection. No candidate scripts or implicit network call for static scans."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 80,
+    "budgets": {
+      "maxAffectedComponents": 4,
+      "maxImplementationFiles": 9,
+      "maxPublicInterfaceChanges": 2,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Read branch metadata and active rules, accounting for classic protection. Bind expected contexts to explicit caller input, reserve the measured fact and report unavailable evidence separately. Make opt-in polling bounded and keep partial observations from erasing unresolved findings.",
+      "components": [
+        {
+          "name": "policy",
+          "paths": [
+            "src/welllint/protection.py",
+            "src/welllint/project.py",
+            "src/welllint/__main__.py"
+          ]
+        },
+        {
+          "name": "packaging",
+          "paths": [
+            "VERSION",
+            "pyproject.toml",
+            "package.json",
+            "Cargo.toml"
+          ]
+        },
+        {
+          "name": "verification",
+          "paths": [
+            "tests/test_welllint.py"
+          ]
+        },
+        {
+          "name": "guide",
+          "paths": [
+            "docs/information/welllint.md"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Explicit GitHub branch and expected check options for local check and watch",
+        "Branch policy evidence for DSL and sensor output"
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert together across all three adapters. Existing offline profiles and private ticket histories remain independent of live checks."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q"
+        ],
+        "evidence": "Distinguish a missing guard from inaccessible evidence and from a matching configuration. Check classic and ruleset policies, exact names and requested current reviews without making a write request."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python -m pytest -q"
+        ],
+        "evidence": "Reserve the measured policy fact. Keep default and pinned revision scans offline. Deliver redacted stable changes to URI Bus and Planfile, with no automatic closure on failure to observe."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "python -m pytest -q",
+          "./project/governance-check.sh",
+          "wellman check --json"
+        ],
+        "evidence": "Test the installed adapters, compare known pilot controls, validate the guide and preserve the existing static gate."
+      }
+    ]
+  }
+}

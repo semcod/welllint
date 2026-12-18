@@ -3,7 +3,7 @@
   "schema": "wellmanifest.docs/document/v1",
   "id": "welllint",
   "kind": "information",
-  "version": 3,
+  "version": 4,
   "title": "Checking a standard and its adopters with Welllint",
   "status": "draft",
   "owner": "semcod/welllint",
@@ -11,11 +11,15 @@
   "created": "2026-12-17",
   "updated": "2026-12-18",
   "review_after": "2027-03-18",
-  "source_revision": "4f7e9d7c38a3babcafa45b47eb71acb4e8bf73f8",
+  "source_revision": "48c5e8fe2737d010af1039455868d8f09e4c0320",
   "affected_repositories": ["semcod/welllint"],
   "evidence": [
     "repo://semcod/welllint/tests/test_welllint.py",
     "repo://semcod/welllint/src/welllint/native.py",
+    "repo://semcod/welllint/src/welllint/protection.py",
+    "https://docs.github.com/en/rest/branches/branches",
+    "https://docs.github.com/en/rest/repos/rules",
+    "https://docs.github.com/en/rest/branches/branch-protection",
     "repo://semcod/welllint/src/welllint/_adapter.py",
     "repo://semcod/welllint/.github/workflows/welllint.yml",
     "repo://semcod/welllint/.governance/generate_required_checks.py",
@@ -48,6 +52,7 @@ It never executes a test or action named in a policy.
 | `welllint check --mode contracts` | Do the discovered Policy DSL, registry and manifest inputs pass the supported structural checks? |
 | `welllint check --mode project --repo org/name` | Does this checkout have internally consistent governance, release and contract inputs? |
 | `welllint check --mode project --repo org/name --wellman-version X.Y.Z` | Does the approved local Wellman also accept this working tree? |
+| `welllint check --mode project --repo org/name --github-branch main --require-check gate` | Does the GitHub branch require the named check? |
 | `welllint check --mode all --repo org/name` | Do the standards in this checkout also accept the observed project facts? |
 
 The standard profile below uses the Policy DSL v1 grammar. Welllint also checks
@@ -100,7 +105,7 @@ fails the whole document.
 
 ```dsl
 DOCUMENT WELLLINT_ADOPTION
-VERSION 3
+VERSION 4
 MODE STRICT
 PURPOSE "Verify repository adoption and synchronized release metadata"
 POLICY "semcod.welllint/standard/v1"
@@ -201,12 +206,70 @@ earlier findings active in the event stream until a completed check supersedes
 them. A broken installation can prevent the CLI from starting. Also monitor
 its exit status outside the process. Do not treat silence as success.
 
+### Observe branch protection from a trusted harness
+
+A workflow can run and fail while the target branch still permits a merge.
+Keep the expected repository, branch, names and review policy outside the
+candidate. First verify which job actually reports for that repository.
+Supply each exact name separately. Run the installed checker on a trusted
+working tree in `project` or `all` mode.
+
+```sh
+welllint check --mode project --repo org/name --github-branch main \
+  --require-check 'onedev/local-verify' --require-current-review \
+  --events .subactor/recovery/diagnostics/events.jsonl --json
+```
+
+The example requires one particular status and an approving review with
+stale approvals dismissed on new commits. Adapt the status name to your
+protected route. Omit `--require-current-review` for a check-name audit.
+Use `watch` with the same options for a foreground sensor. An observation
+can be reused for five minutes in that process. Local file checks continue
+at the requested interval. Honor GitHub's retry and quota reset times across
+process restarts. A delayed request cannot extend an earlier pass.
+
+The [reader](../../src/welllint/protection.py) uses the
+[branch projection](https://docs.github.com/en/rest/branches/branches#get-a-branch)
+and the [active rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch).
+It consults [classic protection](https://docs.github.com/en/rest/branches/branch-protection#get-branch-protection)
+when a requested review cannot be confirmed by an active rule. It issues
+only GET requests to `api.github.com`, refuses redirects and caps each
+response at 1 MiB. Without this explicit option there is no branch lookup.
+Revision scans with `--ref` reject it.
+
+The default request is anonymous. For private repositories, supply a
+read-only credential from a trusted pipe using `--github-token-stdin`.
+The reader consumes one token line. It ignores ambient GitHub tokens.
+Do not place credentials in arguments, the target checkout, events or
+tickets. Never give a token to code from an untrusted pull request.
+
+| Observation | Result | What to verify |
+|---|---|---|
+| Branch is unprotected | `CI-BRANCH-UNPROTECTED` | Confirm the target and apply the reviewed protection policy. |
+| A check is missing | `CI-CHECK-REQUIRED` | Match the indicated position in the caller's check list, including case and spaces. |
+| Current review is missing | `CI-REVIEW-REQUIRED` | Inspect the approval count and stale review setting. |
+| Evidence is unavailable | `PROTECTION-UNAVAILABLE` | Check access, incomplete replies, API quotas and target identity. Exit 2 keeps previous alerts unresolved. |
+
+Read `coverage.branch_protection` separately from the other project checks.
+It records the observed branch head, policy digest, classic check scope and
+counts. `BRANCH_GUARDS_PRESENT` is reserved for this measurement. A trusted
+policy can add it to INPUTS and require it in an ASSERT. It is absent from
+offline scans and cannot be supplied through `--facts`. `CI_DECLARED`
+continues to describe files in the checkout.
+
+A matching configuration leaves bypass permissions, status issuers, actual
+check execution and reviewer identity unverified. Confirm these independently
+on the exact change. GitHub responses are separate reads and settings may
+change between them. The observer never modifies policy or grants authority.
+
 ### Hand a check from one harness to another
 
 Use one private, append-only JSONL file for successive launches with
 `--events`. Each writer reads the stream under an advisory lock on POSIX.
 It reconstructs outstanding IDs from records for the same repository,
 checkout, mode, comparison, policy paths and requested Wellman pin.
+An explicit branch policy adds the target and expectations to that scope.
+Changing the order of the same expected checks preserves its identity.
 The scope digest excludes the currently installed version and the process ID.
 A second harness seeing the same problem emits no duplicate. After a successful
 repair check, the next harness appends one `absent` event per resolved ID.
