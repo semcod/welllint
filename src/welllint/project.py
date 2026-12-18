@@ -15,6 +15,7 @@ from wellman.docs_adoption import SUPPORTED_DOCS_POLICIES
 from . import REVISION, SLUG, Invalid, Report, Tree, digest, encode, valid_path
 from . import native as wellman_check
 from .contracts import RUNTIME_ID, Runtime, compare, scan_contracts
+from .protection import BranchProbe
 
 MANIFEST = ".governance/manifest.json"
 LOCK = ".governance/manifest.lock.json"
@@ -31,6 +32,7 @@ FACTS = {
     "CI_DECLARED",
     "WELLMAN_DEPENDENCY",
     "WELLMAN_VALID",
+    "BRANCH_GUARDS_PRESENT",
 }
 BROKEN = (Invalid, ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError)
 
@@ -270,7 +272,15 @@ def check(
     facts=None,
     trusted_lock=None,
     wellman_version=None,
+    branch_probe: BranchProbe | None = None,
 ):
+    if branch_probe is not None and (
+        not isinstance(branch_probe, BranchProbe)
+        or branch_probe.repository != repository
+        or ref is not None
+        or mode not in ("project", "all")
+    ):
+        raise Invalid("branch observation requires an explicit local project and matching owner")
     if wellman_version is not None:
         wellman_check.validate(wellman_version, mode, repository, ref)
     if mode not in ("standard", "contracts", "project", "all"):
@@ -337,6 +347,8 @@ def check(
         installed = version("wellman")
         if wellman_version is not None:
             wellman_check.observe(report, root, wellman_version, installed)
+        if branch_probe is not None:
+            branch_probe.observe(report)
         if standard_root:
             standard = stack.enter_context(Tree(standard_root))
             origin = Report(repo, "standard", None)

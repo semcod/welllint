@@ -1000,3 +1000,410 @@ def test_event_journal_rejects_simultaneous_writer(sample, capsys):
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert main(args) == 2 and events.read_bytes() == b""
     assert main(args) == 1 and events.read_bytes()
+
+
+# No GitHub credentials or live access in these tests. Only fixed API fields
+# participate in an observation. Commit bodies and check names can be private.
+def _branch(*contexts, protected=True, name="main"):
+    return {
+        "name": name,
+        "protected": protected,
+        "commit": {"sha": "7" * 40, "message": "never-echo-private-text"},
+        "protection": {
+            "required_status_checks": {
+                "enforcement_level": "non_admins" if contexts else "off",
+                "contexts": list(contexts),
+            }
+        },
+    }
+
+
+def _checks(*checks):
+    return {
+        "type": "required_status_checks",
+        "parameters": {"required_status_checks": [{"context": c} for c in checks]},
+    }
+
+
+def _approval(count=1, stale=True):
+    return {
+        "type": "pull_request",
+        "parameters": {
+            "required_approving_review_count": count,
+            "dismiss_stale_reviews_on_push": stale,
+        },
+    }
+
+
+def _github(monkeypatch, *replies):
+    import http.client
+
+    calls = []
+    queue = list(replies)
+
+    class Connection:
+        def __init__(self, host, timeout):
+            assert host == "api.github.com" and 0 < timeout <= 10
+
+        def request(self, method, path, *, headers):
+            assert method == "GET" and path.startswith("/repos/semcod/welllint/")
+            calls.append((path, headers.copy()))
+
+        def getresponse(self):
+            spec = queue.pop(0)
+            if isinstance(spec, OSError):
+                raise spec
+            self.status, body, self.headers = spec if isinstance(spec, tuple) else (200, spec, {})
+            self.body = body if isinstance(body, bytes) else encode(body)
+            return self
+
+        def getheader(self, name, default=None):
+            return self.headers.get(name.lower(), default)
+
+        def read(self, size):
+            assert 0 < size <= 1_048_577
+            return self.body[:size]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    return calls
+
+
+def _guard_cli(*args):
+    return _local_cli("--github-branch", "main", "--require-check", "quality", *args)
+
+
+def test_branch_guard_classic_and_active_rules_feed_dsl(sample, monkeypatch, capsys):
+    write(sample, POLICY, GOOD.replace("READY", "BRANCH_GUARDS_PRESENT"))
+    monkeypatch.setenv("GITHUB_TOKEN", "never-echo-default")
+    calls = _github(
+        monkeypatch, _branch("quality"), [_checks("other check", "private-context"), _approval()]
+    )
+    args = _guard_cli(
+        "--require-check", "other check", "--require-current-review", "--standard-root", sample
+    )
+    assert main(args) == 0
+    data = capsys.readouterr().out
+    report = json.loads(data)
+    assert report["valid"] and report["facts"]["BRANCH_GUARDS_PRESENT"]
+    coverage = report["coverage"]
+    assert coverage["protected_approval"] == coverage["runtime_execution"] == "not_checked"
+    observation = coverage["branch_protection"]
+    assert observation["status"] == "passed" and observation["matched_checks"] == 2
+    assert observation["head"] == "7" * 40 and observation["current_review"] is True
+    assert len(calls) == 2 and all("Authorization" not in headers for _, headers in calls)
+    assert all(text not in data for text in ("never-echo", "other check", "private-context"))
+    assert report["authority"] == "none"
+
+
+@pytest.mark.parametrize(
+    "branch,rules,expected",
+    [
+        (_branch(protected=False), [], "CI-BRANCH-UNPROTECTED"),
+        (_branch("Quality"), [], "CI-CHECK-REQUIRED"),
+        (_branch(), [_checks("quality extra")], "CI-CHECK-REQUIRED"),
+        (_branch(), [_checks("quality")], None),
+        (_branch("quality"), [], None),
+    ],
+)
+def test_branch_guard_compares_exact_names(monkeypatch, capsys, branch, rules, expected):
+    calls = _github(monkeypatch, branch, rules)
+    assert main(_guard_cli()) == (1 if expected else 0)
+    out = json.loads(capsys.readouterr().out)
+    assert codes(out) == ({expected} if expected else set())
+    assert out["facts"]["CI_DECLARED"] and out["facts"]["BRANCH_GUARDS_PRESENT"] == (not expected)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("count,stale", [(1, True), (0, True), (2, False)])
+def test_branch_guard_current_review_checks_classic_when_needed(monkeypatch, capsys, count, stale):
+    reviews = {"required_approving_review_count": count, "dismiss_stale_reviews": stale}
+    calls = _github(
+        monkeypatch, _branch("quality"), [_approval(0)], {"required_pull_request_reviews": reviews}
+    )
+    assert main(_guard_cli("--require-current-review")) == (0 if count and stale else 1)
+    report = json.loads(capsys.readouterr().out)
+    assert codes(report) == (set() if count and stale else {"CI-REVIEW-REQUIRED"})
+    assert calls[-1][0].endswith("/branches/main/protection")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (_branch(), (403, {"message": "never-echo"}, {})),
+        (_branch(), (404, {}, {})),
+        (_branch(), (200, [], {"link": '<https://private.invalid>; rel="next"'})),
+        (_branch(), (301, {}, {"location": "https://private.invalid"})),
+        (_branch(), OSError("never-echo")),
+        (_branch(), b'{"a":1,"a":2}'),
+        (_branch(), b"x" * 1_048_577),
+        (_branch(), [_checks(None)]),
+        (_branch(), [_approval(True)]),
+        (_branch(), [{"type": "required_status_checks", "parameters": {}}]),
+        (_branch(), {"type": "required_status_checks"}),
+        (_branch(protected=False), [_checks("quality")]),
+        (_branch(name="wrong"), []),
+        ({**_branch(), "commit": {"sha": "123"}}, []),
+        (_branch(protected="true"), []),
+    ],
+)
+def test_branch_guard_rejects_incomplete_or_conflicting_observations(monkeypatch, capsys, reply):
+    calls = _github(monkeypatch, *reply)
+    assert main(_guard_cli()) == 2
+    raw = capsys.readouterr().out
+    report = json.loads(raw)
+    assert codes(report) == {"PROTECTION-UNAVAILABLE"}
+    assert report["coverage"]["branch_protection"]["status"] == "unavailable"
+    assert not report["facts"]["BRANCH_GUARDS_PRESENT"]
+    assert 1 <= len(calls) <= 2 and "never-echo" not in raw and "private.invalid" not in raw
+
+
+def test_branch_guard_offline_default_and_no_forged_fact(monkeypatch, capsys, runtime):
+    calls = _github(monkeypatch)
+    assert main(_local_cli()) == 0
+    assert "branch_protection" not in json.loads(capsys.readouterr().out)["coverage"]
+    for args in (
+        _local_cli("--github-branch", "main"),
+        _local_cli("--require-check", "test"),
+        _local_cli("--require-current-review"),
+        _guard_cli("--require-check", "quality"),
+        _guard_cli("--ref", "a" * 40),
+        _guard_cli("--mode", "standard"),
+        _guard_cli("--mode", "contracts"),
+        _guard_cli("--repo", "bad/repo/path"),
+    ):
+        assert main(args) == 2
+    with pytest.raises(Invalid):
+        check(ROOT, runtime, "project", repository=REPO, facts={"BRANCH_GUARDS_PRESENT": True})
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../private",
+        "/main",
+        "main//prod",
+        "bad?token",
+        "main#test",
+        "test.lock",
+        "x/.git",
+        "main\n",
+        "-main",
+        "main/",
+    ],
+)
+def test_branch_guard_rejects_ambiguous_names(monkeypatch, name):
+    calls = _github(monkeypatch)
+    assert main(_local_cli(f"--github-branch={name}", "--require-check", "gate")) == 2
+    assert not calls
+
+
+def test_branch_guard_opt_in_auth_is_bound_to_the_api(monkeypatch, capsys):
+    import io
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"private-sentinel\n")))
+    calls = _github(monkeypatch, _branch("gate", name="release/dev"), [])
+    args = _local_cli(
+        "--github-branch", "release/dev", "--require-check", "gate", "--github-token-stdin"
+    )
+    assert main(args) == 0
+    assert [path for path, _ in calls] == [
+        "/repos/semcod/welllint/branches/release%2Fdev",
+        "/repos/semcod/welllint/rules/branches/release%2Fdev",
+    ]
+    assert all(headers["Authorization"] == "Bearer private-sentinel" for _, headers in calls)
+    for invalid in [b"", b"\n", b"a b", b"x\r\n", b"a" * 513]:
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(invalid)))
+        assert main(args) == 2
+    output = capsys.readouterr()
+    assert len(calls) == 2 and "private-sentinel" not in output.out + output.err
+
+
+def test_branch_guard_observes_only_its_own_repository(monkeypatch, runtime):
+    from welllint.protection import BranchProbe
+
+    calls = _github(monkeypatch)
+    probe = BranchProbe(REPO, "main", ["quality"])
+    with pytest.raises(Invalid):
+        check(ROOT, runtime, "project", repository="semcod/welllint", branch_probe=probe)
+    with pytest.raises(Invalid):
+        check(ROOT, runtime, "project", repository=REPO, branch_probe=probe, ref="a" * 40)
+    assert not calls
+
+
+def test_branch_guard_unavailable_keeps_unresolved_ticket_on_restart(tmp_path, capsys, monkeypatch):
+    events = tmp_path / "events.jsonl"
+    bundle = tmp_path / "current.json"
+    args = _guard_cli("--events", events, "--proposals", bundle)
+    _github(monkeypatch, _branch(protected=False), [])
+    assert main(args) == 1
+    original = json.loads(events.read_bytes())["metadata"]
+    assert original["state"] == "detected" and original["code"] == "CI-BRANCH-UNPROTECTED"
+    (proposal,) = json.loads(bundle.read_bytes())
+    assert proposal["source"]["finding_id"] == original["finding_id"]
+    assert "needs-human" in proposal["labels"]
+    pytest.importorskip("planfile")
+    db = tmp_path / "private"
+    admitted = admit(db, [proposal])[0]
+    assert admitted["created"] and admit(db, [proposal])[0]["ticket_id"] == admitted["ticket_id"]
+    _github(monkeypatch, (403, {"message": "never-echo"}, {}))
+    assert main(["watch", *args[1:], "--cycles", "1"]) == 2
+    first, outage = [json.loads(r)["metadata"] for r in events.read_bytes().splitlines()]
+    assert first == original and outage["state"] == "detected"
+    assert outage["failure_class"] == "transient_infra"
+    assert outage["code"] == "PROTECTION-UNAVAILABLE"
+    _github(monkeypatch, _branch("quality"), [])
+    assert main(args) == 0
+    assert json.loads(bundle.read_bytes()) == []
+    meta = [json.loads(r)["metadata"] for r in events.read_bytes().splitlines()]
+    assert len(meta) == 4 and [m["state"] for m in meta] == ["detected"] * 2 + ["absent"] * 2
+    assert {m["finding_id"] for m in meta[2:]} == {first["finding_id"], outage["finding_id"]}
+    assert "never-echo" not in capsys.readouterr().out + events.read_text()
+
+
+def test_branch_guard_does_not_conflate_local_and_distinct_remote_profiles(tmp_path, monkeypatch):
+    stream = tmp_path / "status.jsonl"
+    _github(monkeypatch, _branch(protected=False), [], _branch("other"), [])
+    assert main(_guard_cli("--events", stream)) == 1
+    before = stream.read_bytes()
+    assert main(_local_cli("--events", stream)) == 0
+    assert (
+        main(_local_cli("--events", stream, "--github-branch", "main", "--require-check", "other"))
+        == 0
+    )
+    assert before == stream.read_bytes()
+
+
+def test_branch_guard_refreshes_and_honors_rate_reset_without_stale_pass(monkeypatch):
+    from types import SimpleNamespace
+
+    from welllint import Report, protection
+
+    now = [1000.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0], time=lambda: 4000 + now[0])
+    monkeypatch.setattr(protection, "time", clock)
+    quota = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "5800"}
+    calls = _github(monkeypatch, _branch("quality"), (200, [], quota), _branch(protected=False), [])
+    probe = protection.BranchProbe("semcod/welllint", "main", ["quality"])
+
+    def result(t):
+        now[0] = t
+        report = Report("semcod/welllint", "project", None)
+        probe.observe(report)
+        return report.coverage["branch_protection"]["status"]
+
+    assert result(1000) == result(1299) == "passed" and len(calls) == 2
+    assert result(1301) == result(1799) == "unavailable" and len(calls) == 2
+    assert result(1802) == "missing" and len(calls) == 4
+
+
+def test_branch_guard_last_api_request_does_not_spend_quota_twice(monkeypatch, capsys):
+    quota = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "2100000000"}
+    calls = _github(monkeypatch, (200, _branch("quality"), quota), [])
+    assert main(_guard_cli()) == 2
+    assert len(calls) == 1
+    assert codes(json.loads(capsys.readouterr().out)) == {"PROTECTION-UNAVAILABLE"}
+
+
+@pytest.mark.parametrize(
+    "reply,expected",
+    [
+        ((404, {"message": "Branch not protected"}, {}), "CI-REVIEW-REQUIRED"),
+        ((404, {"message": "Not Found"}, {}), "PROTECTION-UNAVAILABLE"),
+        ((403, {"message": "denied"}, {}), "PROTECTION-UNAVAILABLE"),
+        ({}, "PROTECTION-UNAVAILABLE"),
+        ({"required_pull_request_reviews": []}, "PROTECTION-UNAVAILABLE"),
+    ],
+)
+def test_branch_guard_classic_absence_requires_disambiguation(monkeypatch, capsys, reply, expected):
+    _github(monkeypatch, _branch("quality"), [], reply)
+    assert main(_guard_cli("--require-current-review")) == (1 if expected.startswith("CI-") else 2)
+    assert codes(json.loads(capsys.readouterr().out)) == {expected}
+
+
+def test_branch_guard_checks_agree_with_the_classic_branch_projection(monkeypatch, capsys):
+    data = _branch("quality")
+    settings = data["protection"]["required_status_checks"]
+    settings["checks"] = [{"context": "private-unrelated", "app_id": 7}]
+    _github(monkeypatch, data, [])
+    assert main(_guard_cli()) == 2
+    assert codes(json.loads(capsys.readouterr().out)) == {"PROTECTION-UNAVAILABLE"}
+    settings["checks"] = [{"context": "quality", "app_id": 7}]
+    _github(monkeypatch, data, [])
+    assert main(_guard_cli()) == 0
+    snapshot = json.loads(capsys.readouterr().out)["coverage"]["branch_protection"]
+    assert snapshot["classic_status_enforcement"] == "non_admins"
+    assert snapshot["bypass_policy"] == snapshot["check_source"] == "not_checked"
+
+
+def test_branch_guard_explicit_names_cannot_come_from_checkout(monkeypatch, capsys):
+    calls = _github(monkeypatch)
+    args = _guard_cli()
+    i = args.index("--repo")
+    assert main(args[:i] + args[i + 2 :]) == 2
+    assert not calls and not capsys.readouterr().out
+
+
+def test_branch_guard_inconclusive_permission_does_not_close_review(monkeypatch, tmp_path, capsys):
+    path = tmp_path / "findings.jsonl"
+    args = _guard_cli("--events", path, "--require-current-review")
+    _github(monkeypatch, _branch("quality"), [], {"required_pull_request_reviews": None})
+    assert main(args) == 1
+    _github(monkeypatch, _branch("quality"), [], (403, {}, {}))
+    assert main(args) == 2
+    assert all(
+        json.loads(r)["metadata"]["state"] == "detected" for r in path.read_bytes().splitlines()
+    )
+    _github(monkeypatch, _branch("quality"), [_approval()])
+    assert main(args) == 0
+    records = [json.loads(line)["metadata"] for line in path.read_bytes().splitlines()]
+    assert len(records) == 4
+    assert {r["code"] for r in records if r["state"] == "absent"} == {
+        "PROTECTION-UNAVAILABLE",
+        "CI-REVIEW-REQUIRED",
+    }
+
+
+def test_branch_guard_validates_target_before_reading_credentials(monkeypatch, capsys):
+    import io
+
+    source = io.BytesIO(b"private-sentinel\n")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(source))
+    calls = _github(monkeypatch)
+    args = _local_cli(
+        "--github-branch", "../main", "--require-check", "gate", "--github-token-stdin"
+    )
+    assert main(args) == 2
+    assert source.tell() == 0 and not calls
+    output = capsys.readouterr()
+    assert "private-sentinel" not in output.out + output.err
+
+
+def test_branch_guard_reads_a_single_bounded_line_without_retaining_the_pipe(monkeypatch):
+    import io
+    import weakref
+
+    from welllint.protection import BranchProbe
+
+    source = io.BytesIO(b"private-sentinel\nsecond-line\n")
+    handle = weakref.ref(source)
+    calls = _github(monkeypatch)
+    probe = BranchProbe(REPO, "main", ["quality"], credential_stream=source)
+    assert source.readline() == b"second-line\n"
+    del source
+    assert handle() is None
+    assert "private-sentinel" not in repr(probe) and not calls
+
+
+def test_branch_guard_rejects_text_stream(monkeypatch):
+    import io
+
+    from welllint.protection import BranchProbe
+
+    calls = _github(monkeypatch)
+    with pytest.raises(Invalid):
+        BranchProbe(REPO, "main", ["quality"], credential_stream=io.StringIO("invalid\n"))
+    assert not calls
