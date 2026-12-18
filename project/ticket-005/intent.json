@@ -1,0 +1,113 @@
+{
+  "schema": "new-project.intent/v3",
+  "ticket": "ticket-005",
+  "summary": "Reject tracked runtime state in the reusable CI gate without exposing file names",
+  "workstream": "integration",
+  "classification": {
+    "kind": "BUG",
+    "priority": "P1",
+    "origin": "requested"
+  },
+  "allowedPaths": [
+    "project/ticket-005/**",
+    "TODO.md",
+    "project/TICKETS.md",
+    ".github/workflows/welllint.yml",
+    "operations/test_storage_gate.py"
+  ],
+  "forbiddenPaths": [
+    "project/ticket-*/user-*.md"
+  ],
+  "stacks": [],
+  "dependsOn": [],
+  "conflictsWith": [],
+  "integrationTicket": null,
+  "placement": {
+    "home": "semcod",
+    "runtimeOwner": "semcod",
+    "shape": "both",
+    "adopt": [
+      "wellmanifest/new-project",
+      "wellmanifest/dsl",
+      "wellmanifest/policy-dsl",
+      "wellmanifest/docs",
+      "wellmanifest/planfile",
+      "wellmanifest/wellman"
+    ]
+  },
+  "delivery": {
+    "acceptedBaseSha": "48c5e8fe2737d010af1039455868d8f09e4c0320",
+    "targetBranch": "main",
+    "outcome": "Block tracked operational state in the trusted reusable workflow using the immutable Git tree and redacted diagnostics. Protect every static profile before candidate input is scanned.",
+    "nonGoals": [
+      "No automatic deletion, history rewrite, settings change, publication of a package or deployment.",
+      "Do not traverse runtime directories or inspect their contents. No automatic ticket or local-project changes. This scope is the reusable CI gate only."
+    ],
+    "complexity": "L",
+    "estimatedMinutes": 42,
+    "budgets": {
+      "maxAffectedComponents": 2,
+      "maxImplementationFiles": 2,
+      "maxPublicInterfaceChanges": 1,
+      "maxRuntimeDependencies": 0
+    },
+    "architecture": {
+      "status": "accepted",
+      "decision": "Apply the Worktrees v5 namespace policy to Git object metadata before invoking the pinned static verifier. Distinguish an unavailable observation from a confirmed violation. Leave normal reports and permissions unchanged. Test the actual workflow against isolated Git histories.",
+      "components": [
+        {
+          "name": "workflow",
+          "paths": [
+            ".github/workflows/welllint.yml"
+          ]
+        },
+        {
+          "name": "verification",
+          "paths": [
+            "operations/test_storage_gate.py"
+          ]
+        }
+      ],
+      "responsibilityChanges": false,
+      "interfaceChanges": [
+        "Static CI fails on operational state committed under reserved root namespaces, with unchanged output names."
+      ],
+      "dataChanges": [],
+      "ui": {
+        "impact": "none",
+        "states": [],
+        "evidence": []
+      },
+      "rollback": "Revert the workflow and its regression controls together. No project data or settings are modified."
+    },
+    "runtimeDependencies": [],
+    "validation": [
+      {
+        "criterion": "AC-01",
+        "commands": [
+          "python -m pytest -q operations/test_storage_gate.py",
+          "python -m pytest -q"
+        ],
+        "evidence": "Reject all seven reserved namespaces in the target commit. Avoid disclosure of descendant names, contents or object identifiers. Preserve the tracked manifest and permit ignored local state."
+      },
+      {
+        "criterion": "AC-02",
+        "commands": [
+          "python -m pytest -q operations/test_storage_gate.py",
+          "python -m pytest -q"
+        ],
+        "evidence": "Test the actual workflow for each mode and preserve immutable head and base checks. Demonstrate redacted output, path boundaries and corrected revisions."
+      },
+      {
+        "criterion": "AC-03",
+        "commands": [
+          "python -m pytest -q operations/test_storage_gate.py",
+          "python -m pytest -q",
+          "./project/governance-check.sh",
+          "wellman check --json"
+        ],
+        "evidence": "Run the integration controls, full suite, native checks and reusable workflow scenarios. Recheck a real affected revision without opening its runtime files."
+      }
+    ]
+  }
+}

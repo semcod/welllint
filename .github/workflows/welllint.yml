@@ -110,19 +110,46 @@ jobs:
           current = git("rev-parse", "--verify", "HEAD")
           require(current.returncode == 0 and current.stdout.strip() == head.encode(), "Unexpected checkout")
           require(git("merge-base", "--is-ancestor", base, head).returncode == 0, "Base missing or unrelated")
-          result = subprocess.run(
-              [sys.executable, "-IB", "-m", "welllint", "check", "--root", root, "--repo", repo,
-               "--mode", mode, "--ref", head, "--base", base, "--json"],
-              capture_output=True, timeout=300,
-          )
-          require(result.returncode in (0, 1), "Welllint could not complete the check")
-          raw = result.stdout.removesuffix(b"\n")
+          # Worktrees v5 reserves seven root namespaces. Inspect only their
+          # tree entries. No recursive listing, paths from the candidate or blobs.
+          reserved = {".worktrees"} | {
+              ".subactor/" + part for part in
+              ("leases", "sessions", "recovery", "receipts", "cache", "snapshots")
+          }
+          state = git("ls-tree", "--full-tree", "-z", head, "--", ".subactor")
+          require(state.returncode == 0 and (not state.stdout or re.fullmatch(
+                  rb"040000 tree [0-9a-f]{40}\t\.subactor\0", state.stdout)),
+                  "Invalid operational state root")
+          entries = git("ls-tree", "--full-tree", "--name-only", "-z", head, "--", *sorted(reserved))
+          require(entries.returncode == 0 and (not entries.stdout or entries.stdout.endswith(b"\0")),
+                  "Cannot verify tracked runtime state")
+          found = entries.stdout.split(b"\0")[:-1]
+          require(len(set(found)) == len(found) and set(found) <= {p.encode() for p in reserved},
+                  "Unexpected runtime namespace projection")
+          if found:
+              # Use only the verifier installed from the reviewed archive above.
+              from welllint import Report, encode
+              gate = Report(repo, mode, head)
+              gate.coverage.update(base=base, phase="storage", static_scan="not_run")
+              for namespace in sorted(found):
+                  gate.issue("GOV-TRACKED-STATE", ".", "Keep runtime state outside Git.",
+                             namespace.decode("ascii"))
+              raw, status = encode(gate.data()), 1
+              print("Remove tracked runtime state from the candidate. Keep private evidence locally.")
+          else:
+              result = subprocess.run(
+                  [sys.executable, "-IB", "-m", "welllint", "check", "--root", root, "--repo", repo,
+                   "--mode", mode, "--ref", head, "--base", base, "--json"],
+                  capture_output=True, timeout=300,
+              )
+              require(result.returncode in (0, 1), "Welllint could not complete the check")
+              raw, status = result.stdout.removesuffix(b"\n"), result.returncode
           report = json.loads(raw)
           errors = [item for item in report["findings"] if item["level"] == "error"]
           require(report["schema"] == "semcod.welllint/report/v1" and report["revision"] == head
                   and report["repository"] == repo and report["mode"] == mode and report["coverage"]["base"] == base
                   and report["errors"] == len(errors) and report["valid"] == (not errors)
-                  and result.returncode == int(bool(errors)), "Mismatched Welllint receipt")
+                  and status == int(bool(errors)), "Mismatched Welllint receipt")
           digest = hashlib.sha256(raw).hexdigest()
           # Never interpolate a path, message or subject from the target into a workflow command.
           for item in errors[:20]:
@@ -132,7 +159,7 @@ jobs:
           print(f"Welllint {mode} {base}..{head} errors={len(errors)} sha256={digest}")
           with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as out:
               print(f"checked_revision={head}\nerrors={len(errors)}\nreport_sha256={digest}", file=out)
-          raise SystemExit(result.returncode)
+          raise SystemExit(status)
           PY
       # Adopter calls end with the static check. Only direct events in this
       # repository run the candidate package, native gate and adapter tests.
@@ -148,6 +175,7 @@ jobs:
           set -euo pipefail
           source .venv/bin/activate
           python -m pytest -q
+          python -m pytest -q operations/test_storage_gate.py
           wellman check --json
           test -n "$WELLMANIFEST_BASE_SHA"
           welllint check --mode all --repo "$GITHUB_REPOSITORY" --base "$WELLMANIFEST_BASE_SHA" --json
