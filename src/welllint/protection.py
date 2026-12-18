@@ -48,7 +48,7 @@ class _Observation:
 class BranchProbe:
     """One explicit target per invocation. A watch shares its bounded observation."""
 
-    def __init__(self, repository, branch, checks, current_review=False, *, token=None):
+    def __init__(self, repository, branch, checks, current_review=False, *, credential_stream=None):
         if (
             not isinstance(repository, str)
             or not SLUG.fullmatch(repository)
@@ -71,10 +71,13 @@ class BranchProbe:
         self.current_review = current_review
         self.identity = digest(encode([repository, branch, sorted(checks), current_review]))
         self._headers = {"Accept": "application/vnd.github+json", "User-Agent": "welllint"}
-        if token is not None:
-            if not isinstance(token, bytes) or not re.fullmatch(rb"[!-~]{1,512}", token):
+        if credential_stream is not None:
+            # Validate the target before consuming the single-use input. Neither
+            # the invocation nor the cached observation retains the pipe.
+            line = credential_stream.readline(514)
+            if not isinstance(line, bytes) or not re.fullmatch(rb"[!-~]{1,512}\n?", line):
                 raise Invalid("invalid token input")
-            self._headers["Authorization"] = "Bearer " + token.decode("ascii")
+            self._headers["Authorization"] = "Bearer " + line.removesuffix(b"\n").decode("ascii")
         self._refresh_at = 0.0
         self._retry_at = 0.0
         self._observation = None

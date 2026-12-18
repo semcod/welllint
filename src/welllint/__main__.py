@@ -343,17 +343,19 @@ def execute(args):
             or not args.require_check
         ):
             raise Invalid("branch checks require explicit local project and check names")
-        token = None
+        credential_stream = None
         if args.github_token_stdin:
             if sys.stdin is None or sys.stdin.isatty() or not hasattr(sys.stdin, "buffer"):
                 raise Invalid("supply the token through a trusted pipe")
-            token = sys.stdin.buffer.readline(514).removesuffix(b"\n")
+            credential_stream = sys.stdin.buffer
+            if credential_stream is None:
+                raise Invalid("unavailable credential pipe")
         probe = BranchProbe(
             args.repo,
             args.github_branch,
             args.require_check,
             args.require_current_review,
-            token=token,
+            credential_stream=credential_stream,
         )
     previous, signature, cycles = {}, None, 0
     run = "run-" + uuid.uuid4().hex

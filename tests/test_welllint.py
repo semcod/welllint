@@ -1365,3 +1365,45 @@ def test_branch_guard_inconclusive_permission_does_not_close_review(monkeypatch,
         "PROTECTION-UNAVAILABLE",
         "CI-REVIEW-REQUIRED",
     }
+
+
+def test_branch_guard_validates_target_before_reading_credentials(monkeypatch, capsys):
+    import io
+
+    source = io.BytesIO(b"private-sentinel\n")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(source))
+    calls = _github(monkeypatch)
+    args = _local_cli(
+        "--github-branch", "../main", "--require-check", "gate", "--github-token-stdin"
+    )
+    assert main(args) == 2
+    assert source.tell() == 0 and not calls
+    output = capsys.readouterr()
+    assert "private-sentinel" not in output.out + output.err
+
+
+def test_branch_guard_reads_a_single_bounded_line_without_retaining_the_pipe(monkeypatch):
+    import io
+    import weakref
+
+    from welllint.protection import BranchProbe
+
+    source = io.BytesIO(b"private-sentinel\nsecond-line\n")
+    handle = weakref.ref(source)
+    calls = _github(monkeypatch)
+    probe = BranchProbe(REPO, "main", ["quality"], credential_stream=source)
+    assert source.readline() == b"second-line\n"
+    del source
+    assert handle() is None
+    assert "private-sentinel" not in repr(probe) and not calls
+
+
+def test_branch_guard_rejects_text_stream(monkeypatch):
+    import io
+
+    from welllint.protection import BranchProbe
+
+    calls = _github(monkeypatch)
+    with pytest.raises(Invalid):
+        BranchProbe(REPO, "main", ["quality"], credential_stream=io.StringIO("invalid\n"))
+    assert not calls
