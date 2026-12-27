@@ -19,8 +19,8 @@
     "prepare": "bash scripts/install-agent-hosts.sh"
   },
   "wellmanifest": {
-    "standard": "0.20.176",
-    "revision": "fbb3607dee7f8048f9b960e6d38a3d64dfb49949",
+    "standard": "0.20.186",
+    "revision": "d27c2562dc9f0d4caa8c0ce77be9db98658e29ac",
     "gate": "project/governance-check.sh"
   }
 }
