@@ -16,3 +16,9 @@ __pycache__/
 .coverage
 node_modules/
 target/
+
+# Repository-local worktrees and operational state
+*.egg
+build/
+dist/
+/target/
